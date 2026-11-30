@@ -412,156 +412,8 @@ struct FanControlView: View {
         let isSpinning = fan.actualRPM > 50
 
         return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 14) {
-                ZStack {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [colors[0].opacity(0.28), .clear],
-                                center: .center,
-                                startRadius: 4,
-                                endRadius: 28
-                            )
-                        )
-                        .frame(width: 52, height: 52)
-                    Image(systemName: "fanblades.fill")
-                        .font(.system(size: 24, weight: .semibold))
-                        .foregroundStyle(isSpinning ? colors[0] : Theme.subtleText)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(fan.name)
-                            .font(.system(size: 15, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-
-                        Text(fan.isManualMode ? "MANUEL KONTROL" : "OTOMATİK (macOS)")
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .foregroundStyle(fan.isManualMode ? .orange : Theme.successGreen)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2.5)
-                            .background(
-                                Capsule()
-                                    .fill((fan.isManualMode ? Color.orange : Theme.successGreen).opacity(0.18))
-                            )
-                    }
-
-                    Text(String(format: "Minimum: %.0f RPM  ·  Maksimum: %.0f RPM  ·  Hedef: %.0f RPM", fan.minRPM, fan.maxRPM, fan.targetRPM))
-                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
-                        .foregroundStyle(Theme.subtleText)
-                        .monospacedDigit()
-                }
-
-                Spacer()
-
-                VStack(alignment: .trailing, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(isSpinning ? String(format: "%.0f", fan.actualRPM) : "0")
-                            .font(.system(size: 26, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .monospacedDigit()
-                        Text("RPM")
-                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(colors[0])
-                    }
-                    Text(isSpinning ? "Kapasitenin %\(fan.percentOfMax)'i" : "Sessiz Beklemede (0 RPM)")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(isSpinning ? Theme.subtleText : Theme.faintText)
-                }
-            }
-
-            // Özel RPM Kaydırıcı ve Hızlı Yüzde Butonları
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("İstediğiniz Fan Devrini Seçin:")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.88))
-
-                    Text(String(format: "%.0f RPM", currentSliderVal))
-                        .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .foregroundStyle(colors[0])
-                        .monospacedDigit()
-
-                    Spacer()
-
-                    // Hızlı % Butonları
-                    HStack(spacing: 6) {
-                        ForEach([("Min", 0.0), ("%25", 0.25), ("%50", 0.50), ("%75", 0.75), ("Maks", 1.0)], id: \.0) { label, pct in
-                            let rawTarget = fan.minRPM + (fan.maxRPM - fan.minRPM) * pct
-                            let target: Double = (pct == 0.0) ? fan.minRPM : ((pct == 1.0) ? fan.maxRPM : (rawTarget / 50.0).rounded() * 50.0)
-                            let isCurrentTarget = fan.isManualMode && abs(fan.targetRPM - target) < 65
-                            Button {
-                                sliderRPMs[fan.id] = target
-                                monitor.setCustomFanRPM(fanIndex: fan.id, rpm: target)
-                            } label: {
-                                Text(label)
-                                    .font(.system(size: 11, weight: .bold, design: .rounded))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 4.5)
-                                    .background(
-                                        Capsule()
-                                            .fill(isCurrentTarget ? colors[0].opacity(0.55) : Color.white.opacity(0.09))
-                                            .overlay(Capsule().strokeBorder(isCurrentTarget ? colors[0] : Color.white.opacity(0.14), lineWidth: 1))
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                HStack(spacing: 14) {
-                    Text(String(format: "%.0f", fan.minRPM))
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .foregroundStyle(Theme.faintText)
-                        .monospacedDigit()
-
-                    Slider(
-                        value: Binding(
-                            get: { min(max(sliderRPMs[fan.id] ?? fan.minRPM, fan.minRPM), fan.maxRPM) },
-                            set: { newVal in
-                                let clamped = min(max(newVal, fan.minRPM), fan.maxRPM)
-                                sliderRPMs[fan.id] = clamped
-                                monitor.setCustomFanRPMDebounced(fanIndex: fan.id, rpm: clamped)
-                            }
-                        ),
-                        in: fan.minRPM...max(fan.minRPM + 100, fan.maxRPM),
-                        onEditingChanged: { editing in
-                            // Sürükleme bitince son değeri anında uygula (debounce'u ezer).
-                            if !editing {
-                                let target = min(max(sliderRPMs[fan.id] ?? fan.minRPM, fan.minRPM), fan.maxRPM)
-                                monitor.setCustomFanRPM(fanIndex: fan.id, rpm: target)
-                            }
-                        }
-                    )
-                    .tint(colors[0])
-
-                    Text(String(format: "%.0f", fan.maxRPM))
-                        .font(.system(size: 11, weight: .medium, design: .rounded))
-                        .foregroundStyle(Theme.faintText)
-                        .monospacedDigit()
-
-                    Button {
-                        let target = min(max(sliderRPMs[fan.id] ?? fan.minRPM, fan.minRPM), fan.maxRPM)
-                        monitor.setCustomFanRPM(fanIndex: fan.id, rpm: target)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "bolt.fill")
-                                .font(.system(size: 11, weight: .bold))
-                            Text("Hızı Uygula")
-                                .font(.system(size: 12, weight: .bold, design: .rounded))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 7)
-                        .background(
-                            Capsule()
-                                .fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
+            fanHeaderRow(fan, isSpinning: isSpinning)
+            fanControlSection(fan, currentSliderVal: currentSliderVal)
         }
         .padding(16)
         .background(
@@ -569,6 +421,171 @@ struct FanControlView: View {
                 .fill(Color.white.opacity(0.045))
                 .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.white.opacity(0.09), lineWidth: 1))
         )
+    }
+
+    private func fanHeaderRow(_ fan: FanReading, isSpinning: Bool) -> some View {
+        HStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [colors[0].opacity(0.28), .clear],
+                            center: .center,
+                            startRadius: 4,
+                            endRadius: 28
+                        )
+                    )
+                    .frame(width: 52, height: 52)
+                Image(systemName: "fanblades.fill")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(isSpinning ? colors[0] : Theme.subtleText)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(fan.name)
+                        .font(.system(size: 15, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+
+                    Text(fan.isManualMode ? "MANUEL KONTROL" : "OTOMATİK (macOS)")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundStyle(fan.isManualMode ? .orange : Theme.successGreen)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            Capsule()
+                                .fill((fan.isManualMode ? Color.orange : Theme.successGreen).opacity(0.18))
+                        )
+                }
+
+                Text(String(format: "Minimum: %.0f RPM  ·  Maksimum: %.0f RPM  ·  Hedef: %.0f RPM", fan.minRPM, fan.maxRPM, fan.targetRPM))
+                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(Theme.subtleText)
+                    .monospacedDigit()
+            }
+
+            Spacer()
+
+            VStack(alignment: .trailing, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(isSpinning ? String(format: "%.0f", fan.actualRPM) : "0")
+                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .monospacedDigit()
+                    Text("RPM")
+                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(colors[0])
+                }
+                Text(isSpinning ? "Kapasitenin %\(fan.percentOfMax)'i" : "Sessiz Beklemede (0 RPM)")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(isSpinning ? Theme.subtleText : Theme.faintText)
+            }
+        }
+    }
+
+    private func fanControlSection(_ fan: FanReading, currentSliderVal: Double) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("İstediğiniz Fan Devrini Seçin:")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.88))
+
+                Text(String(format: "%.0f RPM", currentSliderVal))
+                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .foregroundStyle(colors[0])
+                    .monospacedDigit()
+
+                Spacer()
+
+                quickPercentButtons(fan)
+            }
+
+            fanSliderRow(fan)
+        }
+    }
+
+    private func quickPercentButtons(_ fan: FanReading) -> some View {
+        HStack(spacing: 6) {
+            ForEach([("Min", 0.0), ("%25", 0.25), ("%50", 0.50), ("%75", 0.75), ("Maks", 1.0)], id: \.0) { label, pct in
+                percentButton(fan, label: label, pct: pct)
+            }
+        }
+    }
+
+    private func percentButton(_ fan: FanReading, label: String, pct: Double) -> some View {
+        let rawTarget = fan.minRPM + (fan.maxRPM - fan.minRPM) * pct
+        let target: Double = (pct == 0.0) ? fan.minRPM : ((pct == 1.0) ? fan.maxRPM : (rawTarget / 50.0).rounded() * 50.0)
+        let isCurrentTarget = fan.isManualMode && abs(fan.targetRPM - target) < 65
+        return Button {
+            sliderRPMs[fan.id] = target
+            monitor.setCustomFanRPM(fanIndex: fan.id, rpm: target)
+        } label: {
+            Text(label)
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4.5)
+                .background(
+                    Capsule()
+                        .fill(isCurrentTarget ? colors[0].opacity(0.55) : Color.white.opacity(0.09))
+                        .overlay(Capsule().strokeBorder(isCurrentTarget ? colors[0] : Color.white.opacity(0.14), lineWidth: 1))
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func fanSliderRow(_ fan: FanReading) -> some View {
+        HStack(spacing: 14) {
+            Text(String(format: "%.0f", fan.minRPM))
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .foregroundStyle(Theme.faintText)
+                .monospacedDigit()
+
+            Slider(
+                value: Binding(
+                    get: { min(max(sliderRPMs[fan.id] ?? fan.minRPM, fan.minRPM), fan.maxRPM) },
+                    set: { newVal in
+                        let clamped = min(max(newVal, fan.minRPM), fan.maxRPM)
+                        sliderRPMs[fan.id] = clamped
+                        monitor.setCustomFanRPMDebounced(fanIndex: fan.id, rpm: clamped)
+                    }
+                ),
+                in: fan.minRPM...max(fan.minRPM + 100, fan.maxRPM),
+                onEditingChanged: { editing in
+                    // Sürükleme bitince son değeri anında uygula (debounce'u ezer).
+                    if !editing {
+                        let target = min(max(sliderRPMs[fan.id] ?? fan.minRPM, fan.minRPM), fan.maxRPM)
+                        monitor.setCustomFanRPM(fanIndex: fan.id, rpm: target)
+                    }
+                }
+            )
+            .tint(colors[0])
+
+            Text(String(format: "%.0f", fan.maxRPM))
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .foregroundStyle(Theme.faintText)
+                .monospacedDigit()
+
+            Button {
+                let target = min(max(sliderRPMs[fan.id] ?? fan.minRPM, fan.minRPM), fan.maxRPM)
+                monitor.setCustomFanRPM(fanIndex: fan.id, rpm: target)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 11, weight: .bold))
+                    Text("Hızı Uygula")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(
+                    Capsule()
+                        .fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
+                )
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     // MARK: - 3. Canlı Donanım Sıcaklık Sensörleri Tablosu (Macs Fan Control Tarzı Detaylı Liste)
