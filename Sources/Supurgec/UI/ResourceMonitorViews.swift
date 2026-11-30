@@ -7,7 +7,7 @@ private struct MonitorTopBar: View {
     let current: NavModule
     var onNavigate: (NavModule) -> Void
 
-    private let tabs: [NavModule] = [.memoryMonitor, .cpuMonitor, .diskMonitor, .networkMonitor]
+    private let tabs: [NavModule] = [.memoryMonitor, .cpuMonitor, .fanMonitor, .diskMonitor, .networkMonitor]
 
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
@@ -37,11 +37,13 @@ private struct MonitorTopBar: View {
                         HStack(spacing: 5) {
                             Image(systemName: tab.icon)
                                 .font(.system(size: 11.5, weight: .semibold))
-                            Text(tab.title)
+                            Text(tab.shortTitle)
                                 .font(.system(size: 12, weight: active ? .bold : .medium, design: .rounded))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .foregroundStyle(active ? .white : Theme.subtleText)
-                        .padding(.horizontal, 11)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 7)
                         .background(
                             Capsule()
@@ -56,6 +58,7 @@ private struct MonitorTopBar: View {
                 }
             }
             .padding(4)
+            .fixedSize(horizontal: true, vertical: false)
             .background(
                 Capsule()
                     .fill(Color.white.opacity(0.07))

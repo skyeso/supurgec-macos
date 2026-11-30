@@ -152,6 +152,7 @@ struct SettingsView: View {
 
                     HStack(spacing: 12) {
                         toggleTile(title: "İşlemci (CPU)", subtitle: "Anlık % yük", icon: "cpu", isOn: $settings.showCPU)
+                        toggleTile(title: "Sıcaklık (°C)", subtitle: "Anlık CPU °C", icon: "thermometer.high", isOn: $settings.showTemperature)
                         toggleTile(title: "Bellek (RAM)", subtitle: "% veya GB gösterimi", icon: "memorychip", isOn: $settings.showRAM)
                         toggleTile(title: "Ağ Hızı", subtitle: "Anlık indirme", icon: "network", isOn: $settings.showNetwork)
                         toggleTile(title: "Boş Disk", subtitle: "Kalan GB", icon: "internaldrive", isOn: $settings.showDisk)

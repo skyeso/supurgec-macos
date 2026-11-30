@@ -9,8 +9,9 @@ CleanMyMac tarzı koyu arayüze sahip, arka planda sıfıra yakın kaynak tüket
 - **Sistem Çöpü:** Kullanıcı önbellekleri, günlükler, Xcode (`DerivedData`, `DeviceSupport`), geliştirici önbellekleri (`npm`, `Gradle`, `pip`, `bun`), uygulama durumları, Mail ekleri ve Çöp Kutusu temizliği + *Ayrıntıları İncele* görünümü.
 - **Uygulama Kaldırıcı:** Uygulamaları `~/Library` altındaki tüm gizli destek/önbellek/tercih kalıntılarıyla birlikte kaldırır veya **Uygulamayı Sıfırla** modunda çalıştırır.
 - **Optimizasyon:** Sade Türkçe açıklamalar ve öneri rozetleriyle başlangıç servislerini yönetir; alt süreçleri ana uygulamaları altında toplayarak gerçek Mac CPU yüküne göre sıralar.
-- **Bakım & Tek Seferlik Yetki:** RAM boşaltma (`purge`) ve DNS önbelleği sıfırlama için şifrenizi yalnızca ilk seferde ister; sonraki kullanımlarda şifresiz çalışır.
-- **Kişiselleştirilebilir Menü Çubuğu Monitörü:** Üst bara CPU, RAM (`%` veya `GB`), Ağ hızı ve Disk ekleyebilme; tıklandığında Bellek, İşlemci ve Ağ detay sayfaları + dahili **Hız ve Bufferbloat (RPM) Testi**.
+- **Bakım & Tek Seferlik Yetki:** RAM boşaltma (`purge`), DNS önbelleği sıfırlama ve AppleSMC fan hızı kontrolü için şifrenizi yalnızca ilk seferde ister; sonraki kullanımlarda şifresiz çalışır.
+- **Fan ve Sıcaklık Merkezi (Macs Fan Control Tarzı):** AppleSMC ve PMU üzerinden CPU, GPU, Bellek/SoC, NVMe SSD ve Batarya sensörlerinin anlık sıcaklığını (`°C`) canlı izler; hazır profiller (*Otomatik*, *Sessiz*, *Dengeli %50*, *Tam Güç Maks*) veya özel RPM kaydırıcısıyla fan devrini (`Ftst` + `F0Md` + `F0Tg`) istediğiniz hıza sabitler. Kilit panel açılınca arka planda çözülür; hedef geçişi **anında** uygulanır (kalıcı daemon + ön-kilit açma).
+- **Kişiselleştirilebilir Menü Çubuğu Monitörü:** Üst bara CPU, Sıcaklık (`°C`), RAM (`%` veya `GB`), Ağ hızı ve Disk ekleyebilme; tıklandığında Bellek, İşlemci, Fan/Termal ve Ağ detay sayfaları + dahili **Hız ve Bufferbloat (RPM) Testi**.
 - **Canlı Öz Kaynak İzleyici:** Süpürgeç'in kendi CPU, RAM, GPU ve Disk G/Ç kullanımını uygulama içinden anlık takip edebilme.
 
 ---

@@ -24,6 +24,11 @@ struct MainWindowView: View {
 
     private let sections = ["Genel", "Canlı İzleyici", "Temizlik", "Hız", "Uygulamalar", "Tercihler"]
 
+    /// Yalnızca DSH etiketli test paketinde görünen ayırt edici rozet.
+    private var isDSHBuild: Bool {
+        (Bundle.main.object(forInfoDictionaryKey: "SupurgecBuildChannel") as? String) == "DSH"
+    }
+
     var body: some View {
         ZStack {
             LinearGradient(
@@ -94,9 +99,20 @@ struct MainWindowView: View {
                         .foregroundStyle(.white)
                 }
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Süpürgeç")
-                        .font(.system(size: 16, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                    HStack(spacing: 5) {
+                        Text("Süpürgeç")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                        if isDSHBuild {
+                            Text("DSH TEST")
+                                .font(.system(size: 8.5, weight: .black, design: .rounded))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(Color.orange.opacity(0.18)))
+                                .overlay(Capsule().strokeBorder(Color.orange.opacity(0.42), lineWidth: 1))
+                        }
+                    }
                     Text("Mac Bakım Stüdyosu")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Theme.faintText)
@@ -263,6 +279,11 @@ struct MainWindowView: View {
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                         .foregroundStyle(active ? .white : Theme.subtleText)
                         .monospacedDigit()
+                } else if mod == .fanMonitor {
+                    Text(String(format: "%.0f°C", monitor.cpuTemperature))
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(active ? .white : Theme.subtleText)
+                        .monospacedDigit()
                 } else if mod == .diskMonitor {
                     Text("\((monitor.diskTotal - monitor.diskUsed).formattedBytes)")
                         .font(.system(size: 10, weight: .medium, design: .rounded))
@@ -299,6 +320,8 @@ struct MainWindowView: View {
             MemoryMonitorDetailView(inspector: resourceInspector, onNavigate: nav)
         case .cpuMonitor:
             CPUMonitorDetailView(inspector: resourceInspector, onNavigate: nav)
+        case .fanMonitor:
+            FanControlView(onNavigate: nav)
         case .diskMonitor:
             DiskMonitorDetailView(inspector: resourceInspector, onNavigate: nav)
         case .networkMonitor:

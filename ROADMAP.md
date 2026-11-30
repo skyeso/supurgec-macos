@@ -14,11 +14,16 @@ Bu dosya, geliştirme sırasında *"aklımızda bulunsun / ileride değerlendire
    - **Akıllı Tarama** içindeki *"Çalıştır"* adımına şifresiz **RAM Boşaltma + DNS Temizleme** eklendi.
    - *(Bonus — Tamamlandı ✅)* **Çoklu Seçmeli Kökten Kaldırıcı:** 28 noktalı derin tarama, aynı anda birden fazla uygulamayı seçip toplu silme ve `Oturum Açma Öğeleri` kalıntılarını (`lsregister -u` + `backgroundtaskmanagementd` yenilemesi + Çöp Kutusu'nda bekletmeden kalıcı imha) sıfırlama eklendi.
 
-3. **Ağ Kartı İçinde Canlı Veri Alışverişi (Uygulama Bazlı Trafik + Grafik)** *(Ana Uygulamada Tamamlandı ✅ / Üst Bar Popover İsteğe Bağlı)*
-   - Ana uygulama içine kapsamlı **Bellek, İşlemci, Disk ve Ağ Merkezleri** eklendi (`nettop` uygulama bazlı canlı trafik, çift renkli dalga grafiği, modem IP / DNS / ping, çekirdek bazlı CPU yükleri, sınırsız süreç & alt süreç kırılımı ve APFS disk/büyük dosya analizi).
-   - İleride istenirse üst menü çubuğundaki küçük **Ağ** kartının içine de mini uygulama listesi eklenebilir.
+3. **Ağ Kartı İçinde Canlı Veri Alışverişi (Uygulama Bazlı Trafik + Grafik)** *(Tamamlandı ✅)*
+   - Ana uygulama içine kapsamlı **Bellek, İşlemci, Fan/Sıcaklık, Disk ve Ağ Merkezleri** eklendi (`nettop` uygulama bazlı canlı trafik, çift renkli dalga grafiği, modem IP / DNS / ping, çekirdek bazlı CPU yükleri, sınırsız süreç & alt süreç kırılımı ve APFS disk/büyük dosya analizi).
+   - Üst menü çubuğundaki **Ağ** sekmesine de canlı uygulama bazlı ağ trafiği listesi eklendi.
 
-4. **3 Katmanlı Hafif Güvenlik ve Sızma Denetçisi (Virüs / Zararlı Taraması)**
+4. **Macs Fan Control Tarzı Fan Hızı Kontrolü ve Canlı Sıcaklık İzleyici** *(Tamamlandı ✅)*
+   - `AppleSMC` (80-bayt `IOConnectCallStructMethod`) ve `IOHIDEventSystem` üzerinden CPU performans/verimlilik çekirdekleri, GPU grafik kümeleri, SoC/Bellek, NVMe SSD ve Batarya sıcaklık sensörlerinin canlı takibi eklendi.
+   - Apple Silicon `thermalmonitord` kilidini (`F0Md=3`) `Ftst=1` el sıkışması ve bekleme döngüsüyle açan şifresiz SMC fan hızı kontrol stüdyosu (*Otomatik*, *Sessiz*, *Dengeli %50*, *Tam Güç Maks* ve özel RPM kaydırıcısı) + 98°C acil durum otomatik soğutma koruması eklendi.
+   - *(Güncelleme ✅)* **Kalıcı daemon (`--serve`, Unix soket) + ön-kilit açma** eklendi: fan paneli açılır açılmaz kilit arka planda çözülür, hedef geçişi anında uygulanır (Stats benzeri). Spinner kaldırıldı, kaydırıcı canlı (debounce) uygulanır; yardımcı kurulumunda `codesign` ile yeniden imzalama eklendi (Apple Silicon `Killed: 9` düzeltmesi).
+
+5. **3 Katmanlı Hafif Güvenlik ve Sızma Denetçisi (Virüs / Zararlı Taraması)**
    - Arka planda RAM şişirmeden çalışacak güvenlik modülü:
      - **Katman 1:** Açılış servislerinin (`LaunchAgents` / `LaunchDaemons`) dijital imzasını (`codesign`) kontrol edip `/tmp`, `/Users/Shared` veya gizli klasörlerden çalışan imzasız korsan ajanları yakalama.
      - **Katman 2:** Tarayıcılara zorla yüklenen *Managed Profile* reklam politikalarını, şüpheli DNS/Proxy yönlendirmelerini, `/etc/hosts` değişikliklerini ve `.zshrc` içine gizlenmiş zararlı komutları denetleme.

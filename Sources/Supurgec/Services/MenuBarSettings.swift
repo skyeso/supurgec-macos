@@ -58,7 +58,7 @@ final class MenuBarSettings: ObservableObject {
     }
     @Published var showCPU: Bool {
         didSet {
-            if !showCPU && !showRAM && !showNetwork && !showDisk && iconChoice == .none {
+            if !showCPU && !showRAM && !showNetwork && !showDisk && !showTemperature && iconChoice == .none {
                 iconChoice = .broom
             }
             defaults.set(showCPU, forKey: "mb.showCPU")
@@ -66,7 +66,7 @@ final class MenuBarSettings: ObservableObject {
     }
     @Published var showRAM: Bool {
         didSet {
-            if !showCPU && !showRAM && !showNetwork && !showDisk && iconChoice == .none {
+            if !showCPU && !showRAM && !showNetwork && !showDisk && !showTemperature && iconChoice == .none {
                 iconChoice = .broom
             }
             defaults.set(showRAM, forKey: "mb.showRAM")
@@ -77,7 +77,7 @@ final class MenuBarSettings: ObservableObject {
     }
     @Published var showNetwork: Bool {
         didSet {
-            if !showCPU && !showRAM && !showNetwork && !showDisk && iconChoice == .none {
+            if !showCPU && !showRAM && !showNetwork && !showDisk && !showTemperature && iconChoice == .none {
                 iconChoice = .broom
             }
             defaults.set(showNetwork, forKey: "mb.showNetwork")
@@ -85,10 +85,18 @@ final class MenuBarSettings: ObservableObject {
     }
     @Published var showDisk: Bool {
         didSet {
-            if !showCPU && !showRAM && !showNetwork && !showDisk && iconChoice == .none {
+            if !showCPU && !showRAM && !showNetwork && !showDisk && !showTemperature && iconChoice == .none {
                 iconChoice = .broom
             }
             defaults.set(showDisk, forKey: "mb.showDisk")
+        }
+    }
+    @Published var showTemperature: Bool {
+        didSet {
+            if !showCPU && !showRAM && !showNetwork && !showDisk && !showTemperature && iconChoice == .none {
+                iconChoice = .broom
+            }
+            defaults.set(showTemperature, forKey: "mb.showTemperature")
         }
     }
     @Published var showLabels: Bool {
@@ -110,25 +118,30 @@ final class MenuBarSettings: ObservableObject {
         self.ramFormat = RAMDisplayFormat(rawValue: savedRAMFmt) ?? .percent
         self.showNetwork = defaults.object(forKey: "mb.showNetwork") as? Bool ?? false
         self.showDisk = defaults.object(forKey: "mb.showDisk") as? Bool ?? false
+        self.showTemperature = defaults.object(forKey: "mb.showTemperature") as? Bool ?? false
         self.showLabels = defaults.object(forKey: "mb.showLabels") as? Bool ?? true
         let savedInterval = defaults.double(forKey: "mb.refreshInterval")
         self.refreshInterval = savedInterval > 0 ? savedInterval : 2.0
     }
 
     var needsBackgroundMemoryOrNet: Bool {
-        showRAM || showNetwork || showDisk
+        showRAM || showNetwork || showDisk || showTemperature
     }
 
     /// Sabit genişlik için rakamları hizalı metin üretir (tek haneden çift haneye geçerken kayma yapmaz).
     func formattedTitle(monitor: SystemMonitor) -> String {
         var parts: [String] = []
-        let multi = [showCPU, showRAM, showNetwork, showDisk].filter { $0 }.count > 1
+        let multi = [showCPU, showRAM, showNetwork, showDisk, showTemperature].filter { $0 }.count > 1
 
         if showCPU {
             // Rakam alanı sabit 3 karakter (Figure Space U+2007 rakamla birebir aynı piksel genişliğindedir)
             let num = padPercent(monitor.cpuPercentInt)
             let label = (showLabels && multi) ? "CPU " : ""
             parts.append("\(label)%\(num)")
+        }
+
+        if showTemperature {
+            parts.append("\(padTemperature(monitor.cpuTemperature))°C")
         }
 
         if showRAM {
@@ -175,6 +188,15 @@ final class MenuBarSettings: ObservableObject {
         return "\(clamped)"
     }
 
+    /// Sıcaklığı 3 karakterlik sabit alanda gösterir (7 °C ve 105 °C aynı genişlikte kalır).
+    private func padTemperature(_ celsius: Double) -> String {
+        let clamped = min(max(Int(celsius.rounded()), 0), 118)
+        let text = "\(clamped)"
+        if text.count >= 3 { return text }
+        if text.count == 2 { return "\u{2007}\(text)" }
+        return "\u{2007}\u{2007}\(text)"
+    }
+
     /// Seçili öğelere göre sabit NSStatusItem piksel genişliğini döndürür.
     func fixedBarWidth(for sampleTitle: String) -> CGFloat {
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
@@ -187,11 +209,14 @@ final class MenuBarSettings: ObservableObject {
     /// Maksimum genişlikteki örnek metni oluşturarak çubuğun genişliğini sabitler.
     var maxSampleTitle: String {
         var parts: [String] = []
-        let multi = [showCPU, showRAM, showNetwork, showDisk].filter { $0 }.count > 1
+        let multi = [showCPU, showRAM, showNetwork, showDisk, showTemperature].filter { $0 }.count > 1
 
         if showCPU {
             let label = (showLabels && multi) ? "CPU " : ""
             parts.append("\(label)%88")
+        }
+        if showTemperature {
+            parts.append("118°C")
         }
         if showRAM {
             let label = (showLabels && multi) ? "RAM " : (showLabels && !showCPU ? "RAM " : "")

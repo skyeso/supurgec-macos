@@ -116,6 +116,58 @@ enum Shell {
         return await installHelperAndRun(afterInstallCommand: "/usr/bin/dscacheutil -flushcache; /usr/bin/killall -HUP mDNSResponder")
     }
 
+    /// Tek seferlik parola kurulumuyla AppleSMC fan kontrolü komutunu çalıştırır (`--smc-fan ...`).
+    /// Dönüş: 0 başarılı, 1 SMC yazımı reddedildi, 2 SMC bağlantısı yok, 3 fan yok,
+    /// 4 hedef anahtarı yok, 5 yazma başarısız, -1 yönetici izni alınamadı.
+    static func runSMCFanCommandPasswordlessOrSetup(args: [String]) async -> Int32 {
+        let helper = SMCBridge.helperPath
+
+        // 1) Kalıcı daemon zaten koşuyorsa doğrudan kullan (süreç/sudo/ping yenilemesi yok, ~0.15ms).
+        if let fast = await Task.detached(priority: .userInitiated, operation: { () -> Int32? in
+            FanDaemon.trySend(args)
+        }).value {
+            return fast
+        }
+
+        // 2) Helper'ın güncel olduğunu doğrula (ping); değilse tek seferlik kur.
+        let current = await Task.detached(priority: .userInitiated) { () -> Bool in
+            guard FileManager.default.isExecutableFile(atPath: helper) else { return false }
+            let ping = Self.run("/usr/bin/sudo", ["-n", helper, "--smc-fan", "ping"])
+            return ping.status == 0 && ping.output.contains(SMCBridge.helperVersion)
+        }.value
+        if !current {
+            let installed = await installHelperAndRun(afterInstallCommand: "/usr/bin/true")
+            guard installed else { return -1 }
+        }
+
+        // 3) Daemon'ı başlatıp kullan; olmazsa eski süreç yoluna düş.
+        if let status = await Task.detached(priority: .userInitiated, operation: { () -> Int32? in
+            FanDaemon.run(args)
+        }).value {
+            return status
+        }
+        return await runSudoHelper(helper, ["--smc-fan"] + args)
+    }
+
+    /// Fan paneli açıldığında kilit açmayı (F%dMd = 1, ~3-6 sn) arka planda önceden yapar.
+    /// Böylece kullanıcı "Tam Güç" gibi bir hedef seçtiğinde geçiş anında olur (Stats gibi).
+    static func preunlockFanControl() {
+        let helper = SMCBridge.helperPath
+        Task.detached(priority: .utility) {
+            guard FileManager.default.isExecutableFile(atPath: helper) else { return }
+            let ping = Self.run("/usr/bin/sudo", ["-n", helper, "--smc-fan", "ping"])
+            guard ping.status == 0, ping.output.contains(SMCBridge.helperVersion) else { return }
+            _ = Self.run("/usr/bin/sudo", ["-n", helper, "--smc-fan", "unlock"])
+        }
+    }
+
+    /// Root yardımcıyı parolasız sudo ile çalıştırır (NOPASSWD kuralı kurulu olmalı).
+    nonisolated private static func runSudoHelper(_ helper: String, _ args: [String]) async -> Int32 {
+        await Task.detached(priority: .userInitiated) { () -> Int32 in
+            Self.run("/usr/bin/sudo", ["-n", helper] + args).status
+        }.value
+    }
+
     @MainActor
     private static func installHelperAndRun(afterInstallCommand: String) -> Bool {
         let user = NSUserName()
@@ -123,9 +175,16 @@ enum Shell {
         guard validUser else {
             return runAsAdmin(afterInstallCommand).ok
         }
-        let rule = "\(user) ALL=(root) NOPASSWD: /usr/sbin/purge, /usr/bin/dscacheutil, /usr/bin/killall -HUP mDNSResponder"
+        let execPath = Bundle.main.executablePath ?? ProcessInfo.processInfo.arguments.first ?? "/Applications/Süpürgeç.app/Contents/MacOS/Supurgec"
+        let helper = SMCBridge.helperPath
+        let rule = "\(user) ALL=(root) NOPASSWD: /usr/sbin/purge, /usr/bin/dscacheutil, /usr/bin/killall -HUP mDNSResponder, \(helper)"
         let tmp = "/private/tmp/supurgec_sudoers_\(ProcessInfo.processInfo.processIdentifier)"
         let setupScript = [
+            "/bin/mkdir -p /usr/local/libexec",
+            "/bin/cp -f \(quote(execPath)) \(quote(helper))",
+            "/usr/bin/codesign --force --sign - \(quote(helper))",
+            "/usr/sbin/chown root:wheel \(quote(helper))",
+            "/bin/chmod 0755 \(quote(helper))",
             "printf '%s\\n' \(quote(rule)) > \(quote(tmp))",
             "/usr/sbin/chown root:wheel \(quote(tmp))",
             "/bin/chmod 0440 \(quote(tmp))",

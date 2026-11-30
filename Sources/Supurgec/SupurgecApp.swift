@@ -27,9 +27,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         return false
     }
 
+    /// Geliştirme/test derlemesinin kurulu Süpürgeç ile aynı anda çalışabilmesi için.
+    /// Normal kullanımda tek örnek kilidi ve oturum açılışında başlatma devre dışı bırakılır.
+    private var runsAsParallelTest: Bool {
+        CommandLine.arguments.contains("--parallel-test")
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Zaten çalışan bir Süpürgeç örneği varsa ona "ana pencereyi aç" sinyali gönder ve ikincil kopyayı kapat
-        if let bundleID = Bundle.main.bundleIdentifier {
+        if !runsAsParallelTest, let bundleID = Bundle.main.bundleIdentifier {
             let me = ProcessInfo.processInfo.processIdentifier
             let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
                 .filter { $0.processIdentifier != me }
@@ -57,10 +63,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
         setupMainMenu()
 
-        LaunchAtLoginService.removeLegacyPlistIfPresent()
-        if UserDefaults.standard.object(forKey: "login.sm.initialized") == nil {
-            UserDefaults.standard.set(true, forKey: "login.sm.initialized")
-            LaunchAtLoginService.setEnabled(true)
+        if !runsAsParallelTest {
+            LaunchAtLoginService.removeLegacyPlistIfPresent()
+            if UserDefaults.standard.object(forKey: "login.sm.initialized") == nil {
+                UserDefaults.standard.set(true, forKey: "login.sm.initialized")
+                LaunchAtLoginService.setEnabled(true)
+            }
         }
 
         setupStatusBarItem()
@@ -206,7 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         popover.animates = true
         popover.delegate = self
         popover.appearance = NSAppearance(named: .darkAqua)
-        popover.contentSize = NSSize(width: 384, height: 462)
+        popover.contentSize = NSSize(width: 384, height: 506)
 
         refreshStatusBarAppearance()
 
@@ -265,7 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             )
             hc.sizingOptions = [.preferredContentSize]
             popover.contentViewController = hc
-            popover.contentSize = NSSize(width: 384, height: 462)
+            popover.contentSize = NSSize(width: 384, height: 506)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
         }
@@ -280,6 +288,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 @main
 enum SupurgecMain {
     static func main() {
+        if let exitCode = SMCBridge.handleCLIArgumentsIfPresent(CommandLine.arguments) {
+            exit(exitCode)
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

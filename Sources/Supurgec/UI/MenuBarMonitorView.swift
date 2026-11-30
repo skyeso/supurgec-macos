@@ -48,7 +48,7 @@ struct MenuBarMonitorView: View {
             .padding(14)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .frame(width: 384, height: 462)
+        .frame(width: 384, height: 506)
         .preferredColorScheme(.dark)
         .onAppear {
             refreshTrash()
@@ -126,6 +126,66 @@ struct MenuBarMonitorView: View {
                 cpuTile
                 networkTile
             }
+
+            // Canlı Sıcaklık ve Hızlı Fan Kontrol Satırı
+            HStack(spacing: 8) {
+                Button {
+                    onOpenMainWindow(.fanMonitor)
+                } label: {
+                    HStack(spacing: 7) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.orange.opacity(0.20))
+                                .frame(width: 26, height: 26)
+                            Image(systemName: "fanblades.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.orange)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(String(format: "CPU %.0f°C · GPU %.0f°C", monitor.cpuTemperature, monitor.gpuTemperature))
+                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .monospacedDigit()
+                            Text(monitor.fans.first.map { $0.actualRPM > 50 ? String(format: "%.0f RPM (%@)", $0.actualRPM, $0.isManualMode ? "Manuel" : "Otomatik") : "Fan: 0 RPM (Sessiz)" } ?? "Termal İzleyici")
+                                .font(.system(size: 10))
+                                .foregroundStyle(Theme.subtleText)
+                                .lineLimit(1)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 4) {
+                    ForEach([("Oto", FanControlPreset.auto), ("%50", .balanced), ("Maks", .turbo)], id: \.0) { label, preset in
+                        let active = monitor.activeFanPreset == preset
+                        Button {
+                            monitor.applyFanPreset(preset)
+                        } label: {
+                            Text(label)
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .foregroundStyle(active ? .white : Theme.subtleText)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule()
+                                        .fill(active ? Color.orange.opacity(0.65) : Color.white.opacity(0.08))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(monitor.isApplyingFanControl)
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(cardBg)
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(stroke, lineWidth: 1))
+            )
 
             // Çöp Kutusu Satırı (Yanlışlıkla Basmaya Karşı Onaylı!)
             VStack(spacing: 8) {

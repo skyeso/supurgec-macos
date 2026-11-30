@@ -12,6 +12,7 @@ enum NavModule: String, CaseIterable, Identifiable {
     case smartScan
     case memoryMonitor
     case cpuMonitor
+    case fanMonitor
     case diskMonitor
     case networkMonitor
     case systemJunk
@@ -24,7 +25,7 @@ enum NavModule: String, CaseIterable, Identifiable {
 
     var isLiveMonitor: Bool {
         switch self {
-        case .memoryMonitor, .cpuMonitor, .diskMonitor, .networkMonitor:
+        case .memoryMonitor, .cpuMonitor, .fanMonitor, .diskMonitor, .networkMonitor:
             return true
         default:
             return false
@@ -34,7 +35,7 @@ enum NavModule: String, CaseIterable, Identifiable {
     var section: String {
         switch self {
         case .smartScan: return "Genel"
-        case .memoryMonitor, .cpuMonitor, .diskMonitor, .networkMonitor: return "Canlı İzleyici"
+        case .memoryMonitor, .cpuMonitor, .fanMonitor, .diskMonitor, .networkMonitor: return "Canlı İzleyici"
         case .systemJunk: return "Temizlik"
         case .optimization, .maintenance: return "Hız"
         case .uninstaller: return "Uygulamalar"
@@ -47,6 +48,7 @@ enum NavModule: String, CaseIterable, Identifiable {
         case .smartScan: return "Akıllı Tarama"
         case .memoryMonitor: return "Bellek"
         case .cpuMonitor: return "İşlemci"
+        case .fanMonitor: return "Fan ve Sıcaklık"
         case .diskMonitor: return "Disk"
         case .networkMonitor: return "Ağ"
         case .systemJunk: return "Sistem Çöpü"
@@ -57,6 +59,12 @@ enum NavModule: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Üst izleyici sekmelerinde yer kazanmak için kısa etiket.
+    var shortTitle: String {
+        if self == .fanMonitor { return "Fan" }
+        return title
+    }
+
     var subtitle: String {
         switch self {
         case .smartScan:
@@ -65,6 +73,8 @@ enum NavModule: String, CaseIterable, Identifiable {
             return "Belleğinizi kullanan tüm uygulamaları, alt süreçlerini, bağlı/sıkıştırılmış RAM dağılımını ve takas (swap) sağlığını tüm detaylarıyla inceleyin."
         case .cpuMonitor:
             return "Çekirdek bazlı anlık işlemci yükünü, sistem/kullanıcı dağılımını ve işlemciyi kullanan tüm uygulamaları canlı olarak takip edin."
+        case .fanMonitor:
+            return "CPU, GPU, SSD ve batarya termal sensörlerini canlı izleyin; Macs Fan Control gibi fan hızını istediğiniz RPM değerine ayarlayın."
         case .diskMonitor:
             return "APFS depolama dağılımını, temizlenebilir sistem önbelleğini, klasör bazlı alan kullanımını ve unutulmuş büyük dosyaları keşfedin."
         case .networkMonitor:
@@ -87,6 +97,7 @@ enum NavModule: String, CaseIterable, Identifiable {
         case .smartScan: return "paintbrush.pointed.fill"
         case .memoryMonitor: return "memorychip"
         case .cpuMonitor: return "cpu.fill"
+        case .fanMonitor: return "fanblades.fill"
         case .diskMonitor: return "internaldrive.fill"
         case .networkMonitor: return "network"
         case .systemJunk: return "trash.circle.fill"
@@ -102,6 +113,7 @@ enum NavModule: String, CaseIterable, Identifiable {
         case .smartScan: return "paintbrush.pointed.fill"
         case .memoryMonitor: return "memorychip.fill"
         case .cpuMonitor: return "cpu.fill"
+        case .fanMonitor: return "fanblades.fill"
         case .diskMonitor: return "internaldrive.fill"
         case .networkMonitor: return "waveform.path.ecg"
         case .systemJunk: return "externaldrive.fill.badge.minus"
@@ -120,6 +132,8 @@ enum NavModule: String, CaseIterable, Identifiable {
             return [Color(red: 0.20, green: 0.88, blue: 0.64), Color(red: 0.16, green: 0.72, blue: 0.96), Color(red: 0.48, green: 0.38, blue: 0.96)]
         case .cpuMonitor:
             return [Color(red: 0.68, green: 0.40, blue: 1.00), Color(red: 0.96, green: 0.36, blue: 0.68), Color(red: 0.28, green: 0.68, blue: 1.00)]
+        case .fanMonitor:
+            return [Color(red: 1.00, green: 0.54, blue: 0.24), Color(red: 0.98, green: 0.32, blue: 0.56), Color(red: 0.32, green: 0.76, blue: 1.00)]
         case .diskMonitor:
             return [Color(red: 0.22, green: 0.78, blue: 1.00), Color(red: 0.38, green: 0.48, blue: 0.98), Color(red: 0.92, green: 0.36, blue: 0.68)]
         case .networkMonitor:
@@ -147,6 +161,8 @@ enum NavModule: String, CaseIterable, Identifiable {
             return [Color(red: 0.07, green: 0.14, blue: 0.18), Color(red: 0.07, green: 0.09, blue: 0.15), Color(red: 0.05, green: 0.06, blue: 0.10)]
         case .cpuMonitor:
             return [Color(red: 0.13, green: 0.09, blue: 0.22), Color(red: 0.08, green: 0.08, blue: 0.15), Color(red: 0.05, green: 0.06, blue: 0.10)]
+        case .fanMonitor:
+            return [Color(red: 0.17, green: 0.10, blue: 0.16), Color(red: 0.09, green: 0.08, blue: 0.15), Color(red: 0.05, green: 0.06, blue: 0.10)]
         case .diskMonitor:
             return [Color(red: 0.08, green: 0.12, blue: 0.22), Color(red: 0.07, green: 0.08, blue: 0.15), Color(red: 0.05, green: 0.06, blue: 0.10)]
         case .networkMonitor:

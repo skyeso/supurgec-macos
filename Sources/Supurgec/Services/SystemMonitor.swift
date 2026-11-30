@@ -81,6 +81,20 @@ final class SystemMonitor: ObservableObject {
 
     @Published var cpuHistory: [Double] = Array(repeating: 0, count: 60)
 
+    // Canlı Sıcaklık ve Fan Verileri (AppleSMC & IOHIDEventSystem)
+    @Published var cpuTemperature: Double = 0
+    @Published var cpuMaxTemperature: Double = 0
+    @Published var gpuTemperature: Double = 0
+    @Published var ssdTemperature: Double = 0
+    @Published var batteryTemperature: Double = 0
+    @Published var thermalSensors: [ThermalSensorReading] = []
+    @Published var fans: [FanReading] = []
+    @Published var cpuTempHistory: [Double] = Array(repeating: 40, count: 60)
+    @Published var gpuTempHistory: [Double] = Array(repeating: 38, count: 60)
+    @Published var activeFanPreset: FanControlPreset = .auto
+    @Published var isApplyingFanControl: Bool = false
+    @Published var fanControlMessage: String?
+
     // Süpürgeç anlık işlem ve öz tüketim verileri
     @Published var currentActivity: String = "Hazır · Sistem İzleniyor"
     @Published var isBusyTaskRunning: Bool = false
@@ -197,6 +211,15 @@ final class SystemMonitor: ObservableObject {
     private var activeConsumers = 0
     private var isSamplingConsumers = false
     private var isSamplingNetworkConsumers = false
+    private var lastFanCommandAt: Date = .distantPast
+    private var lastEmergencyFanRevertAt: Date = .distantPast
+
+    private enum PendingFanAction {
+        case preset(FanControlPreset)
+        case customRPM(fanIndex: Int, rpm: Double)
+    }
+    private var pendingFanAction: PendingFanAction?
+    private var fanSliderDebounce: Task<Void, Never>?
 
     private init() {
         updateFull()
@@ -311,6 +334,10 @@ final class SystemMonitor: ObservableObject {
             readDisk()
             changed = true
         }
+        if settings.showTemperature {
+            readThermalAndFans()
+            changed = true
+        }
         if changed {
             menuBarTick &+= 1
         }
@@ -337,6 +364,7 @@ final class SystemMonitor: ObservableObject {
         readSwap()
         readDisk()
         readNetwork()
+        readThermalAndFans()
         netInHistory.append(netIn)
         if netInHistory.count > 60 { netInHistory.removeFirst() }
         netOutHistory.append(netOut)
@@ -345,6 +373,184 @@ final class SystemMonitor: ObservableObject {
         peakNetOut = max(1024, netOutHistory.max() ?? 1024)
         readSelfResources()
         menuBarTick &+= 1
+    }
+
+    // MARK: - Sıcaklık ve Fan Okuma / Kontrol (Macs Fan Control Benzeri)
+
+    func readThermalAndFans() {
+        let snap = ThermalHardwareReader.sample()
+        cpuTemperature = snap.cpuAverage
+        cpuMaxTemperature = snap.cpuMax
+        gpuTemperature = snap.gpuAverage
+        ssdTemperature = snap.ssdTemp
+        batteryTemperature = snap.batteryTemp
+        thermalSensors = snap.sensors
+        fans = snap.fans
+
+        cpuTempHistory.append(snap.cpuAverage)
+        if cpuTempHistory.count > 60 { cpuTempHistory.removeFirst() }
+        gpuTempHistory.append(snap.gpuAverage)
+        if gpuTempHistory.count > 60 { gpuTempHistory.removeFirst() }
+
+        guard !isApplyingFanControl else { return }
+
+        let manualFans = snap.fans.filter { $0.isManualMode }
+
+        // SMC yazımları birkaç yüz milisaniye gecikmeli yansır; hemen sonra gelen
+        // okumada fanı yanlışlıkla "otomatik" sanıp seçili profili sıfırlama.
+        if Date().timeIntervalSince(lastFanCommandAt) > 3.0 {
+            if manualFans.isEmpty {
+                if activeFanPreset != .auto { activeFanPreset = .auto }
+            } else if activeFanPreset == .auto {
+                activeFanPreset = Self.inferFanPreset(from: snap.fans)
+            }
+        }
+
+        // Güvenlik: manuel düşük devirde CPU tehlikeli sıcaklığa çıkarsa otomatik moda dön.
+        // Yalnızca yardımcı zaten kuruluysa (tekrar tekrar parola sormamak için) ve 60 sn'de bir dene.
+        let helperReady = FileManager.default.isExecutableFile(atPath: SMCBridge.helperPath)
+            && FileManager.default.fileExists(atPath: Shell.sudoersPath)
+        if !manualFans.isEmpty,
+           snap.cpuMax >= 98.0,
+           helperReady,
+           Date().timeIntervalSince(lastEmergencyFanRevertAt) > 60.0 {
+            lastEmergencyFanRevertAt = Date()
+            fanControlMessage = String(format: "⚠️ CPU %.0f °C — güvenlik için fan otomatik moda alınıyor.", snap.cpuMax)
+            applyFanPreset(.auto)
+        }
+    }
+
+    /// SMC'deki gerçek manuel modu ve hedef devirleri okuyarak hangi profilin aktif olduğunu tahmin eder.
+    private static func inferFanPreset(from fans: [FanReading]) -> FanControlPreset {
+        let manual = fans.filter { $0.isManualMode }
+        guard !manual.isEmpty else { return .auto }
+        let ratios = manual.map { fan -> Double in
+            let span = max(1, fan.maxRPM - fan.minRPM)
+            return min(max((fan.targetRPM - fan.minRPM) / span, 0), 1)
+        }
+        let average = ratios.reduce(0, +) / Double(ratios.count)
+        if average <= 0.08 { return .silent }
+        if average >= 0.92 { return .turbo }
+        if abs(average - 0.5) <= 0.10 { return .balanced }
+        return .custom
+    }
+
+    /// Fan paneli açıldığında çağrılır: kilidi (F%dMd = 1) arka planda önceden çözer,
+    /// böylece kullanıcı hedef seçtiğinde geçiş anında olur.
+    func prepareFanControl() {
+        Shell.preunlockFanControl()
+    }
+
+    func applyFanPreset(_ preset: FanControlPreset) {
+        guard preset != .custom else { return }
+        activeFanPreset = preset
+        pendingFanAction = .preset(preset)
+        drainPendingFanActions()
+    }
+
+    func setCustomFanRPM(fanIndex: Int, rpm: Double) {
+        fanSliderDebounce?.cancel()
+        fanSliderDebounce = nil
+        let targetInt = Int(rpm.rounded())
+        if let f = fans.first(where: { $0.id == fanIndex }) {
+            let span = max(1, f.maxRPM - f.minRPM)
+            let ratio = (Double(targetInt) - f.minRPM) / span
+            if ratio <= 0.03 { activeFanPreset = .silent }
+            else if ratio >= 0.97 { activeFanPreset = .turbo }
+            else if abs(ratio - 0.50) <= 0.04 { activeFanPreset = .balanced }
+            else { activeFanPreset = .custom }
+        } else {
+            activeFanPreset = .custom
+        }
+        pendingFanAction = .customRPM(fanIndex: fanIndex, rpm: Double(targetInt))
+        drainPendingFanActions()
+    }
+
+    /// Kaydırıcı sürüklenirken hızlı art arda gelen değişimleri ~140ms ile birleştirir;
+    /// yalnızca son değeri uygular (Stats gibi seri ve akıcı his).
+    func setCustomFanRPMDebounced(fanIndex: Int, rpm: Double) {
+        fanSliderDebounce?.cancel()
+        fanSliderDebounce = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            self?.setCustomFanRPM(fanIndex: fanIndex, rpm: rpm)
+        }
+    }
+
+    private func drainPendingFanActions() {
+        guard !isApplyingFanControl, pendingFanAction != nil else { return }
+        isApplyingFanControl = true
+        fanControlMessage = nil
+        lastFanCommandAt = Date()
+        beginTask("Fan hızı uygulanıyor…")
+
+        Task {
+            var lastStatus: Int32 = 0
+            var lastSuccessNotice = "✓ Fan hızı güncellendi"
+            var lastBanner = "✓ Fan hızı güncellendi."
+
+            while let action = self.pendingFanAction {
+                self.pendingFanAction = nil
+                self.lastFanCommandAt = Date()
+
+                switch action {
+                case .preset(let preset):
+                    self.updateTask("Fan: \(preset.title) uygulanıyor…")
+                    switch preset {
+                    case .auto:
+                        lastStatus = await Shell.runSMCFanCommandPasswordlessOrSetup(args: ["auto"])
+                    case .silent:
+                        lastStatus = await Shell.runSMCFanCommandPasswordlessOrSetup(args: ["setall", "0.0"])
+                    case .balanced:
+                        lastStatus = await Shell.runSMCFanCommandPasswordlessOrSetup(args: ["setall", "0.50"])
+                    case .turbo:
+                        lastStatus = await Shell.runSMCFanCommandPasswordlessOrSetup(args: ["setall", "1.0"])
+                    case .custom:
+                        lastStatus = 0
+                    }
+                    lastSuccessNotice = "✓ Fan: \(preset.title)"
+                    lastBanner = "✓ Fan modu '\(preset.title)' olarak ayarlandı."
+
+                case .customRPM(let fanIndex, let rpm):
+                    let targetInt = Int(rpm.rounded())
+                    self.updateTask("Fan \(fanIndex + 1): \(targetInt) RPM ayarlanıyor…")
+                    lastStatus = await Shell.runSMCFanCommandPasswordlessOrSetup(args: ["set", "\(fanIndex)", "\(targetInt)"])
+                    lastSuccessNotice = "✓ Fan \(targetInt) RPM"
+                    lastBanner = "✓ Fan hedef hızı \(targetInt) RPM olarak ayarlandı (fan kademeli hızlanıyor)."
+                }
+            }
+
+            self.lastFanCommandAt = Date()
+            self.isApplyingFanControl = false
+            self.readThermalAndFans()
+
+            if lastStatus == 0 {
+                self.fanControlMessage = lastBanner
+                self.endTask(lastSuccessNotice)
+            } else {
+                self.fanControlMessage = Self.fanStatusMessage(lastStatus)
+                self.endTask()
+            }
+        }
+    }
+
+    private static func fanStatusMessage(_ status: Int32) -> String {
+        switch status {
+        case -1:
+            return "Yönetici izni alınamadı. Fan kontrolü için macOS parolası gerekli."
+        case 1:
+            return "Fan komutu çalıştırılamadı. Yönetici yardımcısını yeniden kurmayı deneyin."
+        case 2:
+            return "AppleSMC bağlantısı kurulamadı. Bu Mac'te fan kontrolü desteklenmiyor olabilir."
+        case 3:
+            return "AppleSMC üzerinde aktif fan bulunamadı."
+        case 4:
+            return "Fan hedef anahtarı (F0Tg) okunamadı; bu modelde yazma desteklenmiyor."
+        case 5:
+            return "macOS fan yazımını reddetti (thermalmonitord koruması veya SMC kilidi). Fan otomatik modda kaldı."
+        default:
+            return "Fan hızı değiştirilemedi (SMC hata kodu \(status))."
+        }
     }
 
     // MARK: - Gerçek Delta CPU Süreç Listesi (Zıplama Yapmaz, Toplam Yük İle Birebir Örtüşür!)
