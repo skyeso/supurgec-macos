@@ -131,10 +131,10 @@ struct SettingsView: View {
                                 .padding(.vertical, 8)
                                 .background(
                                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        .fill(selected ? colors[0].opacity(0.22) : Color.white.opacity(0.04))
+                                        .fill(selected ? Theme.selectedFill : Color.white.opacity(0.025))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 9)
-                                                .strokeBorder(selected ? colors[0].opacity(0.65) : Color.white.opacity(0.08), lineWidth: 1)
+                                                .strokeBorder(selected ? Theme.selectedStroke : Theme.cardStroke, lineWidth: 1)
                                         )
                                 )
                             }
@@ -234,10 +234,10 @@ struct SettingsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(isOn.wrappedValue ? colors[0].opacity(0.18) : Color.white.opacity(0.04))
+                    .fill(isOn.wrappedValue ? Theme.selectedFill : Color.white.opacity(0.025))
                     .overlay(
                         RoundedRectangle(cornerRadius: 11)
-                            .strokeBorder(isOn.wrappedValue ? colors[0].opacity(0.55) : Color.white.opacity(0.08), lineWidth: 1)
+                            .strokeBorder(isOn.wrappedValue ? Theme.selectedStroke : Theme.cardStroke, lineWidth: 1)
                     )
             )
         }
@@ -247,25 +247,25 @@ struct SettingsView: View {
     // MARK: - 2. Süpürgeç Canlı Öz Kaynak Tüketimi
 
     private var selfResourceCard: some View {
-        let statusTint: Color = monitor.isBusyTaskRunning ? .cyan : Theme.successGreen
+        let statusTint: Color = monitor.isBusyTaskRunning ? Theme.iconPrimary : Theme.successGreen
         return GlassCard(padding: 20) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Label("Süpürgeç Anlık Öz Kaynak Kullanımı", systemImage: "waveform.path.ecg.rectangle.fill")
                         .font(.system(size: 16, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.primaryText)
                     Spacer()
                     HStack(spacing: 6) {
                         Circle()
                             .fill(statusTint)
-                            .frame(width: 8, height: 8)
+                            .frame(width: 6, height: 6)
                         Text(monitor.currentActivity)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(statusTint)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Theme.subtleText)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(statusTint.opacity(0.15)))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.white.opacity(0.04)).overlay(Capsule().strokeBorder(Theme.cardStroke, lineWidth: 1)))
                 }
 
                 Text("Süpürgeç'in Mac'inizde kendi tükettiği gerçek çekirdek verileri (toplam Mac kapasitesine göre):")
@@ -278,7 +278,7 @@ struct SettingsView: View {
                         value: String(format: "%%%.1f", monitor.selfCPUPercent),
                         detail: "Pencere kapalıyken ~%0,0",
                         icon: "cpu.fill",
-                        tint: colors[0]
+                        tint: Theme.skyBlue
                     )
                     selfStatBox(
                         title: "Kendi Bellek (RAM) İzi",
@@ -292,14 +292,14 @@ struct SettingsView: View {
                         value: monitor.selfGPUActive ? "Aktif" : "%0",
                         detail: monitor.selfGPUActive ? "Tarama animasyonu aktif" : "Boştayken animasyonlar kapalı",
                         icon: "sparkles.tv.fill",
-                        tint: .purple
+                        tint: Theme.warningAmber
                     )
                     selfStatBox(
                         title: "Kendi Disk Okuma/Yazma",
                         value: formatDiskSpeed(monitor.selfDiskSpeedBps),
                         detail: "Toplam: \((Int64(monitor.selfDiskReadBytes + monitor.selfDiskWriteBytes)).formattedBytes)",
                         icon: "internaldrive.fill",
-                        tint: .orange
+                        tint: Theme.skyBlue
                     )
                 }
             }
@@ -309,26 +309,25 @@ struct SettingsView: View {
     private func selfStatBox(title: String, value: String, detail: String, icon: String, tint: Color) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Image(systemName: icon)
-                    .foregroundStyle(tint)
+                SemanticIconBadge(symbol: icon, tint: tint, boxSize: 26, iconSize: 12.5, cornerRadius: 6.5)
                 Spacer()
             }
             Text(value)
                 .font(.system(size: 20, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.primaryText)
                 .monospacedDigit()
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.9))
+                .foregroundStyle(Theme.primaryText.opacity(0.92))
                 .fixedSize(horizontal: false, vertical: true)
             Text(detail)
                 .font(.system(size: 10.5))
-                .foregroundStyle(Theme.faintText)
+                .foregroundStyle(Theme.subtleText)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.045)))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.035)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.cardStroke, lineWidth: 1)))
     }
 
     private func formatDiskSpeed(_ bps: Double) -> String {
@@ -359,9 +358,13 @@ struct SettingsView: View {
 
                 // 0. Satır: Bilgisayar Açılışında Üst Barda Başlat
                 HStack(spacing: 14) {
-                    Image(systemName: launchAtLogin ? "menubar.dock.rectangle.badge.record" : "menubar.rectangle")
-                        .font(.system(size: 22))
-                        .foregroundStyle(launchAtLogin ? Theme.successGreen : Theme.subtleText)
+                    SemanticIconBadge(
+                        symbol: launchAtLogin ? "menubar.dock.rectangle.badge.record" : "menubar.rectangle",
+                        tint: launchAtLogin ? Theme.successGreen : Theme.subtleText,
+                        boxSize: 34,
+                        iconSize: 16,
+                        cornerRadius: 8
+                    )
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
@@ -396,15 +399,19 @@ struct SettingsView: View {
 
                 // 1. Satır: Şifresiz RAM & DNS
                 HStack(spacing: 14) {
-                    Image(systemName: helperInstalled ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
-                        .font(.system(size: 22))
-                        .foregroundStyle(helperInstalled ? Theme.successGreen : .orange)
+                    SemanticIconBadge(
+                        symbol: helperInstalled ? "checkmark.shield.fill" : "exclamationmark.shield.fill",
+                        tint: helperInstalled ? Theme.successGreen : Theme.warningAmber,
+                        boxSize: 34,
+                        iconSize: 16,
+                        cornerRadius: 8
+                    )
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
                             Text("Şifresiz RAM Boşaltma ve DNS Temizleme Yetkisi")
                                 .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.primaryText)
                             statusPill(active: helperInstalled)
                         }
                         Text("Aktif olduğunda RAM boşaltırken ve DNS sıfırlarken her seferinde şifre sormaz.")
@@ -421,10 +428,10 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.primaryText)
                         .padding(.horizontal, 13)
                         .padding(.vertical, 7)
-                        .background(Capsule().fill(Color.red.opacity(0.32)))
+                        .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                         .fixedSize()
                     } else {
                         Button("Tek Seferlik Yetkilendir") {
@@ -436,27 +443,31 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.primaryBtnFg)
                         .padding(.horizontal, 13)
                         .padding(.vertical, 7)
-                        .background(Capsule().fill(colors[0].opacity(0.35)))
+                        .background(ProPrimaryFill(shape: Capsule()))
                         .fixedSize()
                     }
                 }
 
-                Divider().overlay(Color.white.opacity(0.09))
+                Divider().overlay(Theme.cardStroke)
 
                 // 2. Satır: Tam Disk Erişimi (Canlı Doğrulamalı!)
                 HStack(spacing: 14) {
-                    Image(systemName: fullDiskAccess ? "checkmark.shield.fill" : "folder.badge.questionmark")
-                        .font(.system(size: 22))
-                        .foregroundStyle(fullDiskAccess ? Theme.successGreen : .orange)
+                    SemanticIconBadge(
+                        symbol: fullDiskAccess ? "checkmark.shield.fill" : "folder.badge.questionmark",
+                        tint: fullDiskAccess ? Theme.successGreen : Theme.warningAmber,
+                        boxSize: 34,
+                        iconSize: 16,
+                        cornerRadius: 8
+                    )
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
                             Text("Tam Disk Erişimi (Çöp Kutusu ve Tüm Önbellekler)")
                                 .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.primaryText)
                             statusPill(active: fullDiskAccess)
                         }
                         Text(fullDiskAccess
@@ -472,10 +483,10 @@ struct SettingsView: View {
                         HStack(spacing: 8) {
                             Label("Tam Erişim Verildi", systemImage: "checkmark.circle.fill")
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Theme.successGreen)
+                                .foregroundStyle(Theme.subtleText)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
-                                .background(Capsule().fill(Theme.successGreen.opacity(0.15)))
+                                .background(Capsule().fill(Color.white.opacity(0.05)))
 
                             Button {
                                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
@@ -486,7 +497,7 @@ struct SettingsView: View {
                                     .font(.system(size: 12.5))
                                     .foregroundStyle(Theme.subtleText)
                                     .frame(width: 30, height: 30)
-                                    .background(Circle().fill(Color.white.opacity(0.08)))
+                                    .background(Circle().fill(Color.white.opacity(0.06)))
                             }
                             .buttonStyle(.plain)
                             .help("Sistem Ayarları › Tam Disk Erişimi")
@@ -500,10 +511,10 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.primaryBtnFg)
                         .padding(.horizontal, 13)
                         .padding(.vertical, 7)
-                        .background(Capsule().fill(Color.orange.opacity(0.32)))
+                        .background(ProPrimaryFill(shape: Capsule()))
                         .fixedSize()
                     }
                 }
@@ -512,12 +523,15 @@ struct SettingsView: View {
     }
 
     private func statusPill(active: Bool) -> some View {
-        Text(active ? "Aktif" : "İzin Bekleniyor")
-            .font(.system(size: 11, weight: .bold))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2)
-            .background(Capsule().fill((active ? Theme.successGreen : Color.orange).opacity(0.22)))
-            .foregroundStyle(active ? Theme.successGreen : .orange)
+        HStack(spacing: 4) {
+            Circle().fill(active ? Theme.successGreen : Theme.warningAmber).frame(width: 5, height: 5)
+            Text(active ? "Aktif" : "İzin Bekleniyor")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Theme.subtleText)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(Color.white.opacity(0.05)))
     }
 
     // MARK: - 4. Hakkında & Katkı Kartı
@@ -526,7 +540,7 @@ struct SettingsView: View {
         GlassCard(padding: 16) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Süpürgeç · Sürüm 0.5 Alpha")
+                    Text("Süpürgeç · Sürüm 0.6 Alpha")
                         .font(.system(size: 13.5, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
                     Text("Ensar Gemici katkılarıyla geliştirilmiştir.")

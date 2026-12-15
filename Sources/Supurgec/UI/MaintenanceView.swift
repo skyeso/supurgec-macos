@@ -52,14 +52,13 @@ struct MaintenanceView: View {
                                 HStack(alignment: .center, spacing: 11) {
                                     RoundCheckbox(isOn: $model.tasks[i].selected, accent: colors[0])
 
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                            .fill(colors[0].opacity(0.20))
-                                            .frame(width: 32, height: 32)
-                                        Image(systemName: t.icon)
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundStyle(colors[0])
-                                    }
+                                    SemanticIconBadge(
+                                        symbol: t.icon,
+                                        tint: isCurrent ? Theme.skyBlue : Theme.skyBlue.opacity(0.85),
+                                        boxSize: 28,
+                                        iconSize: 13.5,
+                                        cornerRadius: 7
+                                    )
 
                                     VStack(alignment: .leading, spacing: 3) {
                                         HStack(alignment: .firstTextBaseline, spacing: 5) {
@@ -83,10 +82,10 @@ struct MaintenanceView: View {
                                 .padding(.vertical, 10)
                                 .background(
                                     RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                        .fill(isCurrent ? colors[0].opacity(0.24) : Color.white.opacity(0.03))
+                                        .fill(isCurrent ? Theme.selectedFill : Color.white.opacity(0.02))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                                .strokeBorder(isCurrent ? colors[0].opacity(0.58) : .clear, lineWidth: 1)
+                                                .strokeBorder(isCurrent ? Theme.selectedStroke : .clear, lineWidth: 1)
                                         )
                                 )
                                 .contentShape(Rectangle())
@@ -131,14 +130,14 @@ struct MaintenanceView: View {
                                 } else {
                                     Label("Şifrenizi yalnızca ilk seferde ister; sonrasında şifresiz çalışır", systemImage: "lock.open.rotation")
                                         .font(.system(size: 12, weight: .medium))
-                                        .foregroundStyle(.orange.opacity(0.95))
+                                        .foregroundStyle(Theme.subtleText)
                                         .multilineTextAlignment(.center)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                             } else if activeTask.admin {
                                 Label("Çalıştırıldığında macOS yönetici parolası ister", systemImage: "lock.shield")
                                     .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.orange.opacity(0.95))
+                                    .foregroundStyle(Theme.subtleText)
                                     .multilineTextAlignment(.center)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -184,7 +183,7 @@ struct MaintenanceView: View {
         case .done:
             Text("Tamamlandı").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.successGreen)
         case .failed:
-            Text("İptal edildi / Hata").font(.system(size: 11)).foregroundStyle(.orange)
+            Text("İptal edildi / Hata").font(.system(size: 11)).foregroundStyle(Theme.warningAmber)
         }
     }
 
@@ -194,7 +193,7 @@ struct MaintenanceView: View {
         case .idle: EmptyView()
         case .running: ProgressView().controlSize(.small)
         case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.successGreen)
-        case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warningAmber)
         }
     }
 }

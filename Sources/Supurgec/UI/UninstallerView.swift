@@ -149,7 +149,7 @@ struct UninstallerView: View {
                             }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
-                            .background(Capsule().fill(colors[0].opacity(0.45)))
+                            .background(Capsule().fill(Theme.selectedFill).overlay(Capsule().strokeBorder(Theme.selectedStroke, lineWidth: 1)))
                         }
                     }
                     Text("Kutucukları işaretleyerek tek veya birden fazla uygulamayı zerre kalıntı bırakmadan yok edin")
@@ -201,11 +201,13 @@ struct UninstallerView: View {
                     } label: {
                         Text(f.rawValue)
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(filter == f ? .white : Theme.subtleText)
+                            .foregroundStyle(filter == f ? Theme.primaryText : Theme.subtleText)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(
-                                Capsule().fill(filter == f ? colors[0].opacity(0.35) : Color.white.opacity(0.05))
+                                Capsule()
+                                    .fill(filter == f ? Theme.selectedFill : Color.white.opacity(0.04))
+                                    .overlay(Capsule().strokeBorder(filter == f ? Theme.selectedStroke : Color.clear, lineWidth: 1))
                             )
                     }
                     .buttonStyle(.plain)
@@ -298,10 +300,10 @@ struct UninstallerView: View {
                             .padding(.vertical, 8)
                             .background(
                                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .fill(isChecked ? colors[0].opacity(0.28) : (isFocused ? Color.white.opacity(0.09) : Color.white.opacity(0.025)))
+                                    .fill(isChecked || isFocused ? Theme.selectedFill : Color.white.opacity(0.02))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                            .strokeBorder(isChecked || isFocused ? colors[0].opacity(0.60) : .clear, lineWidth: 1)
+                                            .strokeBorder(isChecked || isFocused ? Theme.selectedStroke : .clear, lineWidth: 1)
                                     )
                             )
                             .contentShape(Rectangle())
@@ -342,7 +344,7 @@ struct UninstallerView: View {
                         .foregroundStyle(.white)
                     Text("Toplam Açılacak Alan: \(model.batchTotalSize.formattedBytes) · \(model.batchLeftoverCount) ek sistem kalıntısı dahil")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(colors[0])
+                        .foregroundStyle(Theme.skyBlue)
                 }
                 Spacer()
                 Button("Seçimi Temizle") {
@@ -417,7 +419,7 @@ struct UninstallerView: View {
                 Spacer()
                 OrbActionButton(
                     title: "Tümünü\nYok Et",
-                    colors: model.permanentDelete ? [Color.red, Color.pink, colors[2]] : colors,
+                    colors: colors,
                     isBusy: model.working,
                     isDisabled: !model.scanningAppIDs.isEmpty
                 ) {
@@ -463,7 +465,7 @@ struct UninstallerView: View {
                             .truncationMode(.middle)
                         Text("Toplam Boyut: \(((app.size ?? 0) + selectedLeftSize).formattedBytes) (\(appLeftovers.count) kalıntı noktası bulundu)")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(colors[0])
+                            .foregroundStyle(Theme.skyBlue)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -545,8 +547,8 @@ struct UninstallerView: View {
                                             .font(.system(size: 10, weight: .semibold))
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 1.5)
-                                            .background(Capsule().fill(colors[0].opacity(0.18)))
-                                            .foregroundStyle(colors[0])
+                                            .background(Capsule().fill(Theme.skyBlue.opacity(0.14)))
+                                            .foregroundStyle(Theme.skyBlue)
                                         if item.requiresAdmin {
                                             Image(systemName: "key.fill")
                                                 .font(.system(size: 9))
@@ -577,7 +579,7 @@ struct UninstallerView: View {
             if app.isSIPProtected {
                 Label("Bu yerleşik bir Apple sistem uygulamasıdır (SIP korumalı). Uygulamanın kendisi silinemez; ancak 'Uygulamayı Sıfırla' moduyla önbellek ve ayarlarını temizleyebilirsiniz.", systemImage: "lock.shield.fill")
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(Theme.subtleText)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -585,7 +587,7 @@ struct UninstallerView: View {
                 Spacer()
                 OrbActionButton(
                     title: mode == .uninstall ? (model.permanentDelete ? "Yok Et" : "Kaldır") : "Sıfırla",
-                    colors: (mode == .uninstall && model.permanentDelete) ? [Color.red, Color.pink, colors[2]] : colors,
+                    colors: colors,
                     isBusy: model.working,
                     isDisabled: finding || (mode == .reset && selectedLeftSize == 0) || (mode == .uninstall && app.isSIPProtected)
                 ) {

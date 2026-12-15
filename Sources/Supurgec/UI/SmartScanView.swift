@@ -50,9 +50,9 @@ struct SmartScanView: View {
             .layoutPriority(1)
 
             HStack(spacing: 14) {
-                pillarPill(icon: "trash.fill", label: "Temizlik", color: colors[2])
-                pillarPill(icon: "bolt.fill", label: "Hız", color: colors[0])
-                pillarPill(icon: "gauge.with.dots.needle.67percent", label: "Optimizasyon", color: colors[1])
+                pillarPill(icon: "trash.fill", label: "Temizlik", color: Theme.dangerRed)
+                pillarPill(icon: "bolt.fill", label: "Hız", color: Theme.skyBlue)
+                pillarPill(icon: "gauge.with.dots.needle.67percent", label: "Optimizasyon", color: Theme.successGreen)
             }
             .padding(.top, 4)
         }
@@ -60,19 +60,17 @@ struct SmartScanView: View {
 
     private func pillarPill(icon: String, label: String, color: Color) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(color)
+            SemanticIconBadge(symbol: icon, tint: color, boxSize: 22, iconSize: 11, cornerRadius: 5.5)
             Text(label)
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.90))
+                .foregroundStyle(Theme.primaryText)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
         .background(
             Capsule()
-                .fill(Color.white.opacity(0.07))
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+                .fill(Theme.cardSolid)
+                .overlay(Capsule().strokeBorder(Theme.cardRimGradient, lineWidth: 1))
         )
     }
 
@@ -96,7 +94,7 @@ struct SmartScanView: View {
                 smartCard(
                     title: "Temizlik",
                     icon: "externaldrive.fill.badge.minus",
-                    tint: Color(red: 0.98, green: 0.34, blue: 0.62),
+                    tint: Theme.dangerRed,
                     state: model.cleanupState,
                     headline: model.cleanupState == .finished
                         ? (model.junkScanner.selectedSize > 0 ? model.junkScanner.selectedSize.formattedBytes : "Temiz")
@@ -112,7 +110,7 @@ struct SmartScanView: View {
                 smartCard(
                     title: "Hız",
                     icon: "bolt.fill",
-                    tint: Color(red: 0.28, green: 0.76, blue: 1.00),
+                    tint: Theme.skyBlue,
                     state: model.speedState,
                     headline: model.speedState == .finished
                         ? (model.hasPasswordlessHelper ? "4 Hız Görevi" : "2 Hız Görevi")
@@ -128,7 +126,7 @@ struct SmartScanView: View {
                 smartCard(
                     title: "Optimizasyon",
                     icon: "gauge.with.dots.needle.67percent",
-                    tint: Color(red: 1.00, green: 0.62, blue: 0.24),
+                    tint: Theme.successGreen,
                     state: model.optState,
                     headline: model.optState == .finished
                         ? "\(model.optimization.launchAgents.count) Servis"
@@ -182,7 +180,7 @@ struct SmartScanView: View {
                     Text(title.uppercased())
                         .font(.system(size: 11, weight: .bold))
                         .tracking(1.1)
-                        .foregroundStyle(tint)
+                        .foregroundStyle(Theme.subtleText)
                     Spacer()
                     if let toggle {
                         RoundCheckbox(isOn: toggle, accent: tint)
@@ -194,20 +192,12 @@ struct SmartScanView: View {
                     }
                 }
 
-                ZStack {
-                    Circle()
-                        .fill(tint.opacity(0.18))
-                        .frame(width: 68, height: 68)
-                        .overlay(Circle().strokeBorder(tint.opacity(0.38), lineWidth: 1.2))
-                    Image(systemName: icon)
-                        .font(.system(size: 28, weight: .semibold))
-                        .foregroundStyle(tint)
-                }
+                SemanticIconBadge(symbol: icon, tint: tint, boxSize: 60, iconSize: 27, cornerRadius: 15)
 
                 VStack(spacing: 6) {
                     Text(headline)
                         .font(.system(size: 21, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.primaryText)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
 
@@ -228,10 +218,10 @@ struct SmartScanView: View {
                                 .font(.system(size: 10, weight: .bold))
                         }
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.88))
+                        .foregroundStyle(Theme.primaryText)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(Capsule().fill(Color.white.opacity(0.09)))
+                        .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                     }
                     .buttonStyle(.plain)
                 } else {
@@ -248,7 +238,7 @@ struct SmartScanView: View {
         VStack(spacing: 20) {
             HeroMedallion(
                 symbol: "checkmark.seal.fill",
-                colors: [Theme.successGreen, Color(red: 0.16, green: 0.72, blue: 0.92), Color(red: 0.36, green: 0.50, blue: 0.98)],
+                colors: colors,
                 size: 186
             )
 

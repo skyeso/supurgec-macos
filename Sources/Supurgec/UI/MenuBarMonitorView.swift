@@ -10,7 +10,9 @@ struct MenuBarMonitorView: View {
         case disk
     }
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ObservedObject var monitor = SystemMonitor.shared
+    @ObservedObject var fanService = FanThermalService.shared
     var onOpenMainWindow: (NavModule?) -> Void
 
     @ViewState private var page: Page = .overview
@@ -18,18 +20,19 @@ struct MenuBarMonitorView: View {
     @ViewState private var confirmingTrashEmpty = false
     @ViewState private var freeingRAM = false
     @ViewState private var emptyingTrash = false
+    @ViewState private var hoveredID: String? = nil
 
     private let cardBg = Theme.cardSolid
-    private let stroke = Color.white.opacity(0.11)
+    private let stroke = Theme.cardStroke
 
     var body: some View {
         ZStack(alignment: .top) {
-            // Tam boy arka plan: hiçbir alt sayfada üstte/altta gri boşluk bırakmaz!
-            LinearGradient(
-                colors: [Color(red: 0.12, green: 0.10, blue: 0.22), Color(red: 0.06, green: 0.07, blue: 0.13)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+            if reduceTransparency {
+                Theme.windowBg
+            } else {
+                WindowVisualEffectView(material: .popover, blendingMode: .behindWindow)
+                Theme.windowBg.opacity(0.90)
+            }
 
             Group {
                 switch page {
@@ -77,43 +80,31 @@ struct MenuBarMonitorView: View {
         VStack(spacing: 10) {
             HStack {
                 HStack(spacing: 8) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        Color(red: 0.98, green: 0.36, blue: 0.62),
-                                        Color(red: 0.55, green: 0.27, blue: 0.93),
-                                        Color(red: 0.16, green: 0.45, blue: 0.97)
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                            .frame(width: 24, height: 24)
-                        Image(systemName: "paintbrush.pointed.fill")
-                            .font(.system(size: 11.5, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
+                    AppBrandLogo(size: 24)
                     Text("Süpürgeç Monitör")
                         .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.primaryText)
                 }
                 Spacer()
                 Text(uptimeString)
                     .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundStyle(Theme.faintText)
+                    .foregroundStyle(Theme.subtleText)
 
                 Button {
                     onOpenMainWindow(.settings)
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.82))
+                        .foregroundStyle(Theme.iconPrimary)
                         .frame(width: 26, height: 26)
-                        .background(Circle().fill(Color.white.opacity(0.09)))
+                        .background(
+                            Circle()
+                                .fill(hoveredID == "settings" ? Theme.cardHoverFill : Theme.cardSolid)
+                                .overlay(Circle().strokeBorder(Theme.cardRimGradient, lineWidth: 1))
+                        )
                 }
                 .buttonStyle(.plain)
+                .onHover { h in hoveredID = h ? "settings" : (hoveredID == "settings" ? nil : hoveredID) }
                 .help("Üst Barı ve Ayarları Kişiselleştir")
             }
 
@@ -132,21 +123,18 @@ struct MenuBarMonitorView: View {
                 Button {
                     onOpenMainWindow(.fanMonitor)
                 } label: {
-                    HStack(spacing: 7) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color.orange.opacity(0.20))
-                                .frame(width: 26, height: 26)
-                            Image(systemName: "fanblades.fill")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.orange)
-                        }
+                    HStack(spacing: 8) {
+                        SemanticIconBadge(symbol: "fanblades.fill", tint: Theme.warningAmber, boxSize: 24, iconSize: 12, cornerRadius: 6)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(String(format: "CPU %.0f°C · GPU %.0f°C", monitor.cpuTemperature, monitor.gpuTemperature))
                                 .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.primaryText)
                                 .monospacedDigit()
-                            Text(monitor.fans.first.map { $0.actualRPM > 50 ? String(format: "%.0f RPM (%@)", $0.actualRPM, $0.isManualMode ? "Manuel" : "Otomatik") : "Fan: 0 RPM (Sessiz)" } ?? "Termal İzleyici")
+                            Text(monitor.fans.first.map {
+                                $0.actualRPM > 50
+                                    ? String(format: "%.0f RPM (%@)", $0.actualRPM, fanService.isManualMode ? "Manuel" : "Otomatik")
+                                    : (fanService.isManualMode ? "0 RPM (Manuel)" : "Fan: 0 RPM (Sessiz)")
+                            } ?? "Termal İzleyici")
                                 .font(.system(size: 10))
                                 .foregroundStyle(Theme.subtleText)
                                 .lineLimit(1)
@@ -160,18 +148,19 @@ struct MenuBarMonitorView: View {
 
                 HStack(spacing: 4) {
                     ForEach([("Oto", FanControlPreset.auto), ("%50", .balanced), ("Maks", .turbo)], id: \.0) { label, preset in
-                        let active = monitor.activeFanPreset == preset
+                        let active = fanService.activeProfile == preset
                         Button {
                             monitor.applyFanPreset(preset)
                         } label: {
                             Text(label)
                                 .font(.system(size: 10, weight: .bold, design: .rounded))
-                                .foregroundStyle(active ? .white : Theme.subtleText)
-                                .padding(.horizontal, 7)
+                                .foregroundStyle(active ? Color.white : Theme.subtleText)
+                                .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(
                                     Capsule()
-                                        .fill(active ? Color.orange.opacity(0.65) : Color.white.opacity(0.08))
+                                        .fill(active ? Theme.selectedFill : Color.white.opacity(0.05))
+                                        .overlay(Capsule().strokeBorder(active ? Theme.selectedStroke : Color.clear, lineWidth: 1))
                                 )
                         }
                         .buttonStyle(.plain)
@@ -181,30 +170,20 @@ struct MenuBarMonitorView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(cardBg)
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(stroke, lineWidth: 1))
-            )
+            .background(ProCardSurface(cornerRadius: 12, isHovered: hoveredID == "fan"))
+            .onHover { h in hoveredID = h ? "fan" : (hoveredID == "fan" ? nil : hoveredID) }
 
             // Çöp Kutusu Satırı (Yanlışlıkla Basmaya Karşı Onaylı!)
             VStack(spacing: 8) {
                 HStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.pink.opacity(0.18))
-                            .frame(width: 30, height: 30)
-                        Image(systemName: trashIconName)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.pink)
-                    }
+                    SemanticIconBadge(symbol: trashIconName, tint: Theme.dangerRed, boxSize: 24, iconSize: 12, cornerRadius: 6)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Çöp Kutusu")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.primaryText)
                         Text(confirmingTrashEmpty ? "Öğeler kalıcı olarak silinecek!" : trashSubtitle)
                             .font(.system(size: 11))
-                            .foregroundStyle(confirmingTrashEmpty ? .orange : Theme.subtleText)
+                            .foregroundStyle(confirmingTrashEmpty ? Theme.warningAmber : Theme.subtleText)
                             .lineLimit(1)
                     }
                     Spacer()
@@ -215,7 +194,7 @@ struct MenuBarMonitorView: View {
                     HStack(spacing: 8) {
                         Text("Emin misiniz?")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.9))
+                            .foregroundStyle(Theme.primaryText)
                         Spacer()
                         Button {
                             withAnimation(.easeOut(duration: 0.15)) { confirmingTrashEmpty = false }
@@ -225,7 +204,7 @@ struct MenuBarMonitorView: View {
                                 .foregroundStyle(Theme.subtleText)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
-                                .background(Capsule().fill(Color.white.opacity(0.09)))
+                                .background(Capsule().fill(Color.white.opacity(0.07)))
                         }
                         .buttonStyle(.plain)
 
@@ -235,10 +214,10 @@ struct MenuBarMonitorView: View {
                         } label: {
                             Text("Evet, Kalıcı Boşalt")
                                 .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Color.white)
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 4)
-                                .background(Capsule().fill(Color.red.opacity(0.75)))
+                                .background(Capsule().fill(Theme.dangerRed.opacity(0.88)))
                         }
                         .buttonStyle(.plain)
                     }
@@ -247,24 +226,31 @@ struct MenuBarMonitorView: View {
             }
             .padding(10)
             .background(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(cardBg)
-                    .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(confirmingTrashEmpty ? Color.red.opacity(0.45) : stroke, lineWidth: 1))
+                Group {
+                    if confirmingTrashEmpty {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(cardBg)
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.dangerRed.opacity(0.5), lineWidth: 1))
+                    } else {
+                        ProCardSurface(cornerRadius: 12, isHovered: hoveredID == "trash")
+                    }
+                }
             )
+            .onHover { h in hoveredID = h ? "trash" : (hoveredID == "trash" ? nil : hoveredID) }
 
             // Süpürgeç Canlı Öz Tüketim Çubuğu
             HStack(spacing: 6) {
                 Circle()
-                    .fill(monitor.isBusyTaskRunning ? Color.cyan : Theme.successGreen)
+                    .fill(monitor.isBusyTaskRunning ? Theme.skyBlue : Theme.successGreen)
                     .frame(width: 6, height: 6)
                 Text(monitor.currentActivity)
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.84))
+                    .foregroundStyle(Theme.primaryText)
                     .lineLimit(1)
                 Spacer()
                 Text(String(format: "CPU %%%.1f · %@", monitor.selfCPUPercent, monitor.selfMemoryBytes.formattedMemory))
                     .font(.system(size: 10.5, design: .rounded))
-                    .foregroundStyle(Theme.faintText)
+                    .foregroundStyle(Theme.subtleText)
                     .monospacedDigit()
                     .lineLimit(1)
             }
@@ -281,22 +267,19 @@ struct MenuBarMonitorView: View {
                         Image(systemName: "macwindow")
                         Text("Süpürgeç'i Aç")
                     }
-                    .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.primaryBtnFg)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 9)
                     .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color(red: 0.55, green: 0.27, blue: 0.93), Color(red: 0.98, green: 0.36, blue: 0.62)],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
+                        ProPrimaryFill(
+                            shape: RoundedRectangle(cornerRadius: 10, style: .continuous),
+                            isHovered: hoveredID == "openMain"
+                        )
                     )
                 }
                 .buttonStyle(.plain)
+                .onHover { h in hoveredID = h ? "openMain" : (hoveredID == "openMain" ? nil : hoveredID) }
 
                 Button {
                     NSApplication.shared.terminate(nil)
@@ -305,9 +288,10 @@ struct MenuBarMonitorView: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(Theme.subtleText)
                         .frame(width: 34, height: 34)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.08)))
+                        .background(ProCardSurface(cornerRadius: 10, isHovered: hoveredID == "quit"))
                 }
                 .buttonStyle(.plain)
+                .onHover { h in hoveredID = h ? "quit" : (hoveredID == "quit" ? nil : hoveredID) }
                 .help("Süpürgeç'ten Çık")
             }
         }
@@ -346,10 +330,10 @@ struct MenuBarMonitorView: View {
                 } label: {
                     Text("Boşalt")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.primaryText)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(Capsule().fill(Color.pink.opacity(0.40)))
+                        .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                 }
                 .buttonStyle(.plain)
             }
@@ -361,10 +345,10 @@ struct MenuBarMonitorView: View {
             } label: {
                 Text("İzin Ver")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.primaryText)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.orange.opacity(0.40)))
+                    .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
             }
             .buttonStyle(.plain)
         default:
@@ -377,42 +361,38 @@ struct MenuBarMonitorView: View {
     private var diskTile: some View {
         let free = max(0, monitor.diskTotal - monitor.diskUsed)
         return VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Image(systemName: "internaldrive.fill")
-                    .foregroundStyle(Color.cyan)
+            HStack(spacing: 6) {
+                SemanticIconBadge(symbol: "internaldrive.fill", tint: Theme.skyBlue, boxSize: 22, iconSize: 11, cornerRadius: 6)
                 Text("Macintosh HD")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.primaryText)
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(Theme.faintText)
+                    .foregroundStyle(Theme.subtleText)
             }
             Text(free.formattedBytes)
                 .font(.system(size: 18, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.primaryText)
             Text("Kullanılabilir alan")
                 .font(.system(size: 10.5))
                 .foregroundStyle(Theme.subtleText)
 
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.10))
+                    Capsule().fill(Theme.skyBlue.opacity(0.12))
                     Capsule()
-                        .fill(Color.cyan)
+                        .fill(Theme.skyBlue)
                         .frame(width: max(4, geo.size.width * monitor.diskRatio))
                 }
             }
-            .frame(height: 5)
+            .frame(height: 3.5)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(cardBg)
-                .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(stroke, lineWidth: 1))
-        )
+        .background(ProCardSurface(cornerRadius: 12, isHovered: hoveredID == "disk"))
         .contentShape(Rectangle())
+        .onHover { h in hoveredID = h ? "disk" : (hoveredID == "disk" ? nil : hoveredID) }
         .onTapGesture {
             withAnimation(.easeOut(duration: 0.16)) { page = .disk }
         }
@@ -422,12 +402,11 @@ struct MenuBarMonitorView: View {
         let ratio = monitor.memoryRatio
         let tint: Color = monitor.memoryPressureTint
         return VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 4) {
-                Image(systemName: "memorychip")
-                    .foregroundStyle(tint)
+            HStack(spacing: 6) {
+                SemanticIconBadge(symbol: "memorychip", tint: Theme.successGreen, boxSize: 22, iconSize: 11, cornerRadius: 6)
                 Text("Bellek")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.primaryText)
                 Spacer()
                 Button {
                     freeRAM()
@@ -436,11 +415,11 @@ struct MenuBarMonitorView: View {
                         ProgressView().controlSize(.mini)
                     } else {
                         Text("Boşalt")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(tint)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.primaryText)
                             .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(tint.opacity(0.20)))
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                     }
                 }
                 .buttonStyle(.plain)
@@ -449,11 +428,11 @@ struct MenuBarMonitorView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(String(format: "%%%.0f", ratio * 100))
                     .font(.system(size: 18, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.primaryText)
                 Spacer()
                 Text("Detay ›")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.faintText)
+                    .foregroundStyle(Theme.subtleText)
             }
             Text("\(monitor.memoryUsed.formattedMemory) / \(monitor.memoryTotal.formattedMemory)")
                 .font(.system(size: 10.5))
@@ -462,22 +441,19 @@ struct MenuBarMonitorView: View {
 
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.10))
+                    Capsule().fill(tint.opacity(0.12))
                     Capsule()
                         .fill(tint)
                         .frame(width: max(4, geo.size.width * min(1, ratio)))
                 }
             }
-            .frame(height: 5)
+            .frame(height: 3.5)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(cardBg)
-                .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(stroke, lineWidth: 1))
-        )
+        .background(ProCardSurface(cornerRadius: 12, isHovered: hoveredID == "mem"))
         .contentShape(Rectangle())
+        .onHover { h in hoveredID = h ? "mem" : (hoveredID == "mem" ? nil : hoveredID) }
         .onTapGesture {
             monitor.refreshTopConsumers()
             withAnimation(.easeOut(duration: 0.16)) { page = .memory }
@@ -486,23 +462,22 @@ struct MenuBarMonitorView: View {
 
     private var cpuTile: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Image(systemName: "cpu.fill")
-                    .foregroundStyle(.purple)
+            HStack(spacing: 6) {
+                SemanticIconBadge(symbol: "cpu.fill", tint: Theme.skyBlue, boxSize: 22, iconSize: 11, cornerRadius: 6)
                 Text("İşlemci")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.primaryText)
                 Spacer()
                 Text(String(format: "%%%d", monitor.cpuPercentInt))
                     .font(.system(size: 13, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.primaryText)
                     .monospacedDigit()
                 Image(systemName: "chevron.right")
                     .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(Theme.faintText)
+                    .foregroundStyle(Theme.subtleText)
             }
 
-            SparklineGraph(values: monitor.cpuHistory, color: Color(red: 0.70, green: 0.42, blue: 1.0))
+            SparklineGraph(values: monitor.cpuHistory, color: Theme.skyBlue)
                 .frame(height: 40)
 
             Text("Uygulama yüklerini gör")
@@ -511,12 +486,9 @@ struct MenuBarMonitorView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(cardBg)
-                .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(stroke, lineWidth: 1))
-        )
+        .background(ProCardSurface(cornerRadius: 12, isHovered: hoveredID == "cpu"))
         .contentShape(Rectangle())
+        .onHover { h in hoveredID = h ? "cpu" : (hoveredID == "cpu" ? nil : hoveredID) }
         .onTapGesture {
             monitor.refreshTopConsumers()
             withAnimation(.easeOut(duration: 0.16)) { page = .cpu }
@@ -525,16 +497,15 @@ struct MenuBarMonitorView: View {
 
     private var networkTile: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Image(systemName: "network")
-                    .foregroundStyle(.blue)
+            HStack(spacing: 6) {
+                SemanticIconBadge(symbol: "network", tint: Theme.skyBlue, boxSize: 22, iconSize: 11, cornerRadius: 6)
                 Text("Ağ")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.primaryText)
                 Spacer()
                 Text("Canlı Trafik ›")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.cyan)
+                    .foregroundStyle(Theme.subtleText)
             }
 
             VStack(alignment: .leading, spacing: 5) {
@@ -544,16 +515,16 @@ struct MenuBarMonitorView: View {
                         .foregroundStyle(Theme.successGreen)
                     Text(formatSpeed(monitor.netIn))
                         .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.primaryText)
                         .monospacedDigit()
                 }
                 HStack(spacing: 5) {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 12))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Theme.skyBlue)
                     Text(formatSpeed(monitor.netOut))
                         .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.primaryText)
                         .monospacedDigit()
                 }
             }
@@ -569,12 +540,9 @@ struct MenuBarMonitorView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(cardBg)
-                .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(stroke, lineWidth: 1))
-        )
+        .background(ProCardSurface(cornerRadius: 12, isHovered: hoveredID == "net"))
         .contentShape(Rectangle())
+        .onHover { h in hoveredID = h ? "net" : (hoveredID == "net" ? nil : hoveredID) }
         .onTapGesture {
             monitor.refreshTopNetworkConsumers()
             withAnimation(.easeOut(duration: 0.16)) { page = .network }
@@ -586,7 +554,7 @@ struct MenuBarMonitorView: View {
     private var memoryDetailView: some View {
         let pressureTint = monitor.memoryPressureTint
         return VStack(alignment: .leading, spacing: 10) {
-            detailHeader(title: "Bellek (RAM)", icon: "memorychip", tint: pressureTint) {
+            detailHeader(title: "Bellek (RAM)", icon: "memorychip", tint: Theme.successGreen) {
                 Button {
                     freeRAM()
                 } label: {
@@ -595,10 +563,10 @@ struct MenuBarMonitorView: View {
                     } else {
                         Text("RAM Boşalt")
                             .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.primaryBtnFg)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(Capsule().fill(pressureTint.opacity(0.35)))
+                            .background(ProPrimaryFill(shape: Capsule()))
                     }
                 }
                 .buttonStyle(.plain)
@@ -611,7 +579,7 @@ struct MenuBarMonitorView: View {
                         HStack {
                             Text("\(monitor.memoryUsed.formattedMemory) / \(monitor.memoryTotal.formattedMemory)")
                                 .font(.system(size: 16, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.primaryText)
                             Spacer()
                             Text(monitor.memoryPressureBadgeText)
                                 .font(.system(size: 11, weight: .semibold))
@@ -623,15 +591,15 @@ struct MenuBarMonitorView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(11)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(cardBg).overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(stroke, lineWidth: 1)))
+                    .background(ProCardSurface(cornerRadius: 12))
 
                     HStack(spacing: 8) {
-                        metricMiniBox(label: "Uygulama", value: monitor.memApp.formattedMemory, color: .cyan)
-                        metricMiniBox(label: "Bağlı (Wired)", value: monitor.memWired.formattedMemory, color: .purple)
+                        metricMiniBox(label: "Uygulama", value: monitor.memApp.formattedMemory, color: Theme.primaryText)
+                        metricMiniBox(label: "Bağlı (Wired)", value: monitor.memWired.formattedMemory, color: Theme.primaryText)
                     }
                     HStack(spacing: 8) {
-                        metricMiniBox(label: "Sıkıştırılmış", value: monitor.memCompressed.formattedMemory, color: .orange)
-                        metricMiniBox(label: "Önbellek", value: monitor.memCached.formattedMemory, color: Theme.successGreen)
+                        metricMiniBox(label: "Sıkıştırılmış", value: monitor.memCompressed.formattedMemory, color: Theme.primaryText)
+                        metricMiniBox(label: "Önbellek", value: monitor.memCached.formattedMemory, color: Theme.primaryText)
                     }
 
                     VStack(alignment: .leading, spacing: 7) {
@@ -660,17 +628,17 @@ struct MenuBarMonitorView: View {
                             onOpenMainWindow(.memoryMonitor)
                         } label: {
                             Label("Tüm Bellek Detaylarını Uygulamada Aç ›", systemImage: "arrow.up.forward.app.fill")
-                                .font(.system(size: 11.5, weight: .bold))
-                                .foregroundStyle(Theme.successGreen)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Theme.primaryText)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 7)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.successGreen.opacity(0.14)))
+                                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.neutralBtnFill).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                         }
                         .buttonStyle(.plain)
                         .padding(.top, 4)
                     }
                     .padding(11)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(cardBg).overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(stroke, lineWidth: 1)))
+                    .background(ProCardSurface(cornerRadius: 12))
                 }
                 .padding(.trailing, 2)
             }
@@ -681,7 +649,7 @@ struct MenuBarMonitorView: View {
 
     private var cpuDetailView: some View {
         VStack(alignment: .leading, spacing: 10) {
-            detailHeader(title: "İşlemci (CPU)", icon: "cpu.fill", tint: .purple) {
+            detailHeader(title: "İşlemci (CPU)", icon: "cpu.fill", tint: Theme.skyBlue) {
                 Text("\(monitor.coreCount) Çekirdek")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Theme.subtleText)
@@ -693,7 +661,7 @@ struct MenuBarMonitorView: View {
                         HStack {
                             Text(String(format: "Toplam Yük: %%%d", monitor.cpuPercentInt))
                                 .font(.system(size: 16, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.primaryText)
                                 .monospacedDigit()
                             Spacer()
                             Text(String(format: "Ort: %.2f · %.2f · %.2f", monitor.loadAverage.0, monitor.loadAverage.1, monitor.loadAverage.2))
@@ -701,17 +669,17 @@ struct MenuBarMonitorView: View {
                                 .foregroundStyle(Theme.subtleText)
                         }
 
-                        SparklineGraph(values: monitor.cpuHistory, color: Color(red: 0.70, green: 0.42, blue: 1.0))
+                        SparklineGraph(values: monitor.cpuHistory, color: Theme.skyBlue)
                             .frame(height: 50)
 
                         HStack(spacing: 8) {
-                            metricMiniBox(label: "Kullanıcı", value: String(format: "%%%.1f", monitor.cpuUser * 100), color: .cyan)
-                            metricMiniBox(label: "Sistem", value: String(format: "%%%.1f", monitor.cpuSystem * 100), color: .pink)
-                            metricMiniBox(label: "Boşta", value: String(format: "%%%.1f", monitor.cpuIdle * 100), color: Theme.successGreen)
+                            metricMiniBox(label: "Kullanıcı", value: String(format: "%%%.1f", monitor.cpuUser * 100), color: Theme.primaryText)
+                            metricMiniBox(label: "Sistem", value: String(format: "%%%.1f", monitor.cpuSystem * 100), color: Theme.primaryText)
+                            metricMiniBox(label: "Boşta", value: String(format: "%%%.1f", monitor.cpuIdle * 100), color: Theme.primaryText)
                         }
                     }
                     .padding(11)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(cardBg).overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(stroke, lineWidth: 1)))
+                    .background(ProCardSurface(cornerRadius: 12))
 
                     VStack(alignment: .leading, spacing: 7) {
                         HStack {
@@ -746,17 +714,17 @@ struct MenuBarMonitorView: View {
                             onOpenMainWindow(.cpuMonitor)
                         } label: {
                             Label("Tüm İşlemci Detaylarını Uygulamada Aç ›", systemImage: "arrow.up.forward.app.fill")
-                                .font(.system(size: 11.5, weight: .bold))
-                                .foregroundStyle(.purple)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Theme.primaryText)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 7)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(Color.purple.opacity(0.16)))
+                                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.neutralBtnFill).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                         }
                         .buttonStyle(.plain)
                         .padding(.top, 4)
                     }
                     .padding(11)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(cardBg).overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(stroke, lineWidth: 1)))
+                    .background(ProCardSurface(cornerRadius: 12))
                 }
                 .padding(.trailing, 2)
             }
@@ -789,7 +757,7 @@ struct MenuBarMonitorView: View {
             Spacer()
             Text(rightText)
                 .font(.system(size: 12, weight: .bold, design: .rounded))
-                .foregroundStyle(highlight ? .pink : .white.opacity(0.9))
+                .foregroundStyle(highlight ? Theme.warningAmber : Theme.primaryText)
                 .monospacedDigit()
         }
         .padding(.vertical, 3)
@@ -803,7 +771,7 @@ struct MenuBarMonitorView: View {
         let normUp = monitor.netOutHistory.map { min(1.0, $0 / peakScale) }
 
         return VStack(alignment: .leading, spacing: 10) {
-            detailHeader(title: "Ağ ve Canlı Trafik", icon: "network", tint: .cyan) {
+            detailHeader(title: "Ağ ve Canlı Trafik", icon: "network", tint: Theme.skyBlue) {
                 Text("\(monitor.activeInterface) · \(monitor.localIP)")
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(Theme.subtleText)
@@ -817,21 +785,21 @@ struct MenuBarMonitorView: View {
                             metricMiniBox(
                                 label: "Anlık İndirme",
                                 value: "↓ " + formatSpeed(monitor.netIn),
-                                color: Theme.successGreen
+                                color: Theme.primaryText
                             )
                             metricMiniBox(
                                 label: "Anlık Yükleme",
                                 value: "↑ " + formatSpeed(monitor.netOut),
-                                color: .orange
+                                color: Theme.primaryText
                             )
                         }
 
                         ZStack(alignment: .topTrailing) {
                             SparklineGraph(values: normDown, color: Theme.successGreen)
-                            SparklineGraph(values: normUp, color: .orange)
+                            SparklineGraph(values: normUp, color: Theme.skyBlue)
                             Text("Tepe: \(formatSpeed(peakScale))")
                                 .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                                .foregroundStyle(Theme.faintText)
+                                .foregroundStyle(Theme.subtleText)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(Capsule().fill(Color.black.opacity(0.35)))
@@ -847,7 +815,7 @@ struct MenuBarMonitorView: View {
                         .foregroundStyle(Theme.faintText)
                     }
                     .padding(11)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(cardBg).overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(stroke, lineWidth: 1)))
+                    .background(ProCardSurface(cornerRadius: 12))
 
                     // 2. Canlı Ağ Kullanan Uygulamalar
                     VStack(alignment: .leading, spacing: 7) {
@@ -883,23 +851,23 @@ struct MenuBarMonitorView: View {
                             onOpenMainWindow(.networkMonitor)
                         } label: {
                             Label("Tüm Ağ Trafiğini Uygulamada Gör ›", systemImage: "arrow.up.forward.app.fill")
-                                .font(.system(size: 11.5, weight: .bold))
-                                .foregroundStyle(.cyan)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Theme.primaryText)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 7)
-                                .background(RoundedRectangle(cornerRadius: 8).fill(Color.cyan.opacity(0.15)))
+                                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.neutralBtnFill).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                         }
                         .buttonStyle(.plain)
                         .padding(.top, 3)
                     }
                     .padding(11)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(cardBg).overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(stroke, lineWidth: 1)))
+                    .background(ProCardSurface(cornerRadius: 12))
 
                     // 3. Bağlantı Hızı ve Bufferbloat Testi
                     VStack(alignment: .leading, spacing: 10) {
                         Label("Bağlantı Hızı ve Bufferbloat Testi", systemImage: "speedometer")
                             .font(.system(size: 12.5, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.primaryText)
 
                         if monitor.speedTesting {
                             VStack(spacing: 8) {
@@ -914,21 +882,21 @@ struct MenuBarMonitorView: View {
                             .padding(.vertical, 10)
                         } else if let res = monitor.lastSpeedTest {
                             HStack(spacing: 8) {
-                                metricMiniBox(label: "İndirme", value: String(format: "%.1f Mbps", res.downloadMbps), color: Theme.successGreen)
-                                metricMiniBox(label: "Yükleme", value: String(format: "%.1f Mbps", res.uploadMbps), color: .cyan)
+                                metricMiniBox(label: "İndirme", value: String(format: "%.1f Mbps", res.downloadMbps), color: Theme.primaryText)
+                                metricMiniBox(label: "Yükleme", value: String(format: "%.1f Mbps", res.uploadMbps), color: Theme.primaryText)
                             }
                             HStack(spacing: 8) {
-                                metricMiniBox(label: "Boşta Ping", value: res.idlePingMs != nil ? String(format: "%.0f ms", res.idlePingMs!) : "—", color: .purple)
-                                metricMiniBox(label: "Yük Altı Yanıt", value: res.rpm != nil ? "\(res.rpm!) RPM" : "—", color: (res.rpm ?? 0) >= 800 ? Theme.successGreen : .orange)
+                                metricMiniBox(label: "Boşta Ping", value: res.idlePingMs != nil ? String(format: "%.0f ms", res.idlePingMs!) : "—", color: Theme.primaryText)
+                                metricMiniBox(label: "Yük Altı Yanıt", value: res.rpm != nil ? "\(res.rpm!) RPM" : "—", color: (res.rpm ?? 0) >= 800 ? Theme.successGreen : Theme.warningAmber)
                             }
                             Text("Kalite: \(res.bufferbloatLabel)")
                                 .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle((res.rpm ?? 0) >= 800 ? Theme.successGreen : .orange)
+                                .foregroundStyle((res.rpm ?? 0) >= 800 ? Theme.successGreen : Theme.warningAmber)
                                 .fixedSize(horizontal: false, vertical: true)
                         } else if let err = monitor.speedTestError {
                             Text(err)
                                 .font(.system(size: 11.5))
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(Theme.warningAmber)
                                 .fixedSize(horizontal: false, vertical: true)
                         } else {
                             Text("İndirme/yükleme hızınızı, boşta ping süresini ve yük altındaki bufferbloat (RPM) kalitesini ölçer.")
@@ -944,26 +912,17 @@ struct MenuBarMonitorView: View {
                                 Image(systemName: "play.fill")
                                 Text(monitor.lastSpeedTest == nil ? "Hız Testini Başlat" : "Yeniden Test Et")
                             }
-                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Theme.primaryBtnFg)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
-                            .background(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [Color(red: 0.16, green: 0.56, blue: 0.98), Color(red: 0.22, green: 0.82, blue: 0.78)],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                    )
-                            )
+                            .background(ProPrimaryFill(shape: RoundedRectangle(cornerRadius: 9, style: .continuous)))
                         }
                         .buttonStyle(.plain)
                         .disabled(monitor.speedTesting)
                     }
                     .padding(12)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(cardBg).overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(stroke, lineWidth: 1)))
+                    .background(ProCardSurface(cornerRadius: 12))
                 }
                 .padding(.trailing, 2)
             }
@@ -980,7 +939,7 @@ struct MenuBarMonitorView: View {
             } else {
                 Image(systemName: app.isSystemService ? "network" : "globe")
                     .font(.system(size: 12.5))
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(Theme.iconSecondary)
                     .frame(width: 20, height: 20)
             }
 
@@ -1012,7 +971,7 @@ struct MenuBarMonitorView: View {
                         .monospacedDigit()
                     Text("↑ " + formatSpeed(app.uploadBps))
                         .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(app.uploadBps >= 1 ? .orange : Theme.faintText)
+                        .foregroundStyle(app.uploadBps >= 1 ? Theme.primaryText : Theme.faintText)
                         .monospacedDigit()
                 }
             } else {
@@ -1030,10 +989,10 @@ struct MenuBarMonitorView: View {
     private var diskDetailView: some View {
         let free = max(0, monitor.diskTotal - monitor.diskUsed)
         return VStack(alignment: .leading, spacing: 12) {
-            detailHeader(title: "Macintosh HD", icon: "internaldrive.fill", tint: .cyan) {
+            detailHeader(title: "Macintosh HD", icon: "internaldrive.fill", tint: Theme.skyBlue) {
                 Text(String(format: "%%%.0f Dolu", monitor.diskRatio * 100))
                     .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(Theme.subtleText)
             }
 
             VStack(alignment: .leading, spacing: 12) {
@@ -1041,7 +1000,7 @@ struct MenuBarMonitorView: View {
                     HStack {
                         Text(free.formattedBytes)
                             .font(.system(size: 26, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.primaryText)
                         Text("kullanılabilir")
                             .font(.system(size: 13))
                             .foregroundStyle(Theme.subtleText)
@@ -1049,44 +1008,35 @@ struct MenuBarMonitorView: View {
 
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.10))
+                            Capsule().fill(Theme.skyBlue.opacity(0.12))
                             Capsule()
-                                .fill(
-                                    LinearGradient(
-                                        colors: [.cyan, Color(red: 0.55, green: 0.27, blue: 0.93)],
-                                        startPoint: .leading,
-                                        endPoint: .trailing
-                                    )
-                                )
+                                .fill(Theme.skyBlue)
                                 .frame(width: max(8, geo.size.width * monitor.diskRatio))
                         }
                     }
-                    .frame(height: 10)
+                    .frame(height: 6)
                 }
 
                 HStack(spacing: 8) {
-                    metricMiniBox(label: "Toplam Kapasite", value: monitor.diskTotal.formattedBytes, color: .white)
-                    metricMiniBox(label: "Kullanılan Alan", value: monitor.diskUsed.formattedBytes, color: .pink)
+                    metricMiniBox(label: "Toplam Kapasite", value: monitor.diskTotal.formattedBytes, color: Theme.primaryText)
+                    metricMiniBox(label: "Kullanılan Alan", value: monitor.diskUsed.formattedBytes, color: Theme.primaryText)
                 }
 
-                metricMiniBox(label: "Çöp Kutusu Durumu", value: trashSubtitle, color: .orange)
+                metricMiniBox(label: "Çöp Kutusu Durumu", value: trashSubtitle, color: Theme.primaryText)
             }
             .padding(13)
-            .background(RoundedRectangle(cornerRadius: 12).fill(cardBg).overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(stroke, lineWidth: 1)))
+            .background(ProCardSurface(cornerRadius: 12))
 
             VStack(spacing: 8) {
                 Button {
                     onOpenMainWindow(.diskMonitor)
                 } label: {
                     Label("Kapsamlı Disk Analizini Uygulamada Aç ›", systemImage: "chart.pie.fill")
-                        .font(.system(size: 12.5, weight: .bold))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Theme.primaryBtnFg)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 9)
-                        .background(
-                            RoundedRectangle(cornerRadius: 9)
-                                .fill(LinearGradient(colors: NavModule.diskMonitor.accentColors, startPoint: .leading, endPoint: .trailing))
-                        )
+                        .background(ProPrimaryFill(shape: RoundedRectangle(cornerRadius: 9, style: .continuous)))
                 }
                 .buttonStyle(.plain)
 
@@ -1094,13 +1044,14 @@ struct MenuBarMonitorView: View {
                     onOpenMainWindow(.systemJunk)
                 } label: {
                     Label("Sistem Çöpü Taramasını Aç", systemImage: "sparkles")
-                        .font(.system(size: 12.5, weight: .bold))
-                        .foregroundStyle(.white)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Theme.primaryText)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 9)
                         .background(
                             RoundedRectangle(cornerRadius: 9)
-                                .fill(LinearGradient(colors: NavModule.systemJunk.accentColors, startPoint: .leading, endPoint: .trailing))
+                                .fill(Theme.neutralBtnFill)
+                                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.neutralBtnStroke, lineWidth: 1))
                         )
                 }
                 .buttonStyle(.plain)
@@ -1110,10 +1061,10 @@ struct MenuBarMonitorView: View {
                 } label: {
                     Label("Macintosh HD'yi Finder'da Aç", systemImage: "folder.fill")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.primaryText)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 9)
-                        .background(RoundedRectangle(cornerRadius: 9).fill(Color.white.opacity(0.09)))
+                        .background(ProCardSurface(cornerRadius: 9))
                 }
                 .buttonStyle(.plain)
             }
@@ -1139,18 +1090,17 @@ struct MenuBarMonitorView: View {
                     Text("Geri")
                 }
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.primaryText)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
-                .background(Capsule().fill(Color.white.opacity(0.12)))
+                .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
             }
             .buttonStyle(.plain)
 
-            Image(systemName: icon)
-                .foregroundStyle(tint)
+            SemanticIconBadge(symbol: icon, tint: tint, boxSize: 22, iconSize: 11, cornerRadius: 6)
             Text(title)
                 .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.primaryText)
                 .lineLimit(1)
             Spacer()
             trailing()
@@ -1239,13 +1189,7 @@ struct SparklineGraph: View {
                     path.addLine(to: CGPoint(x: w, y: h))
                     path.closeSubpath()
                 }
-                .fill(
-                    LinearGradient(
-                        colors: [color.opacity(0.42), color.opacity(0.02)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
+                .fill(color.opacity(0.10))
 
                 Path { path in
                     for (idx, v) in pts.enumerated() {
@@ -1255,7 +1199,7 @@ struct SparklineGraph: View {
                         else { path.addLine(to: CGPoint(x: x, y: y)) }
                     }
                 }
-                .stroke(color, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
             }
         }
     }

@@ -75,19 +75,19 @@ struct SystemJunkView: View {
                 VStack(alignment: .leading, spacing: 15) {
                     FeatureRow(
                         icon: "bolt.circle.fill",
-                        color: colors[0],
+                        color: Theme.skyBlue,
                         title: "Sistemi ve Uygulamaları Rahatlatır",
                         subtitle: "Şişmiş önbellekleri ve bozuk uygulama durum dosyalarını temizler."
                     )
                     FeatureRow(
                         icon: "internaldrive.fill",
-                        color: colors[1],
+                        color: Theme.dangerRed,
                         title: "Gigabaytlarca Disk Alanı Açar",
                         subtitle: "Xcode DerivedData, npm/pip/Gradle önbellekleri ve günlükleri yakalar."
                     )
                     FeatureRow(
                         icon: "checkmark.shield.fill",
-                        color: colors[2],
+                        color: Theme.successGreen,
                         title: "Akıllı Güvenlik Seçimi",
                         subtitle: "Kişisel belgelerinize dokunmaz; yalnızca yeniden oluşturulabilir verileri seçer."
                     )
@@ -135,15 +135,13 @@ struct SystemJunkView: View {
             VStack(spacing: 6) {
                 Text("Tarama Tamamlandı")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(colors[0])
+                    .foregroundStyle(Theme.subtleText)
                     .textCase(.uppercase)
                     .tracking(1.2)
 
                 Text(scanner.selectedSize.formattedBytes)
                     .font(.system(size: 50, weight: .heavy, design: .rounded))
-                    .foregroundStyle(
-                        LinearGradient(colors: [.white, Color.white.opacity(0.84)], startPoint: .top, endPoint: .bottom)
-                    )
+                    .foregroundStyle(Theme.primaryText)
 
                 Text("Otomatik seçilen güvenli temizlik boyutu (Toplam bulunan: \(scanner.totalSize.formattedBytes))")
                     .font(.system(size: 13.5))
@@ -162,18 +160,11 @@ struct SystemJunkView: View {
                     } label: {
                         GlassCard(padding: 13) {
                             HStack(spacing: 11) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(colors[0].opacity(0.20))
-                                        .frame(width: 36, height: 36)
-                                    Image(systemName: cat.icon)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(colors[0])
-                                }
+                                SemanticIconBadge(symbol: cat.icon, tint: Theme.dangerRed, boxSize: 28, iconSize: 13.5, cornerRadius: 7)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(cat.title)
                                         .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(Theme.primaryText)
                                         .multilineTextAlignment(.leading)
                                         .fixedSize(horizontal: false, vertical: true)
                                     Text("\(cat.items.count) öğe · \(cat.totalSize.formattedBytes)")
@@ -182,7 +173,7 @@ struct SystemJunkView: View {
                                 }
                                 Spacer(minLength: 4)
                                 Image(systemName: cat.anySelected ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(cat.anySelected ? colors[0] : Theme.faintText)
+                                    .foregroundStyle(cat.anySelected ? Theme.skyBlue : Theme.faintText)
                             }
                         }
                     }
@@ -280,10 +271,13 @@ struct SystemJunkView: View {
                                         accent: colors[0]
                                     )
 
-                                    Image(systemName: cat.icon)
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(isCurrent ? .white : colors[0])
-                                        .frame(width: 20)
+                                    SemanticIconBadge(
+                                        symbol: cat.icon,
+                                        tint: isCurrent ? Theme.skyBlue : Theme.dangerRed,
+                                        boxSize: 24,
+                                        iconSize: 12,
+                                        cornerRadius: 6
+                                    )
 
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(cat.title)
@@ -303,10 +297,10 @@ struct SystemJunkView: View {
                                 .padding(.vertical, 10)
                                 .background(
                                     RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                        .fill(isCurrent ? colors[0].opacity(0.24) : Color.white.opacity(0.03))
+                                        .fill(isCurrent ? Theme.selectedFill : Color.white.opacity(0.02))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                                .strokeBorder(isCurrent ? colors[0].opacity(0.55) : .clear, lineWidth: 1)
+                                                .strokeBorder(isCurrent ? Theme.selectedStroke : .clear, lineWidth: 1)
                                         )
                                 )
                                 .contentShape(Rectangle())
@@ -337,7 +331,7 @@ struct SystemJunkView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(colors[0])
+                                .foregroundStyle(Theme.skyBlue)
                                 .fixedSize()
                             }
 
@@ -458,7 +452,7 @@ struct SystemJunkView: View {
         VStack(spacing: 18) {
             HeroMedallion(
                 symbol: "sparkles",
-                colors: [Theme.successGreen, Color(red: 0.20, green: 0.74, blue: 0.96), colors[2]],
+                colors: colors,
                 size: 184
             )
             Text("\(scanner.cleanedBytes.formattedBytes) Temizlendi!")

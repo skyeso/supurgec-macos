@@ -3,6 +3,8 @@ import SwiftUI
 struct MainWindowView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ViewState private var selectedModule: NavModule = .smartScan
+    @ViewState private var hoveredModule: NavModule? = nil
+    @ViewState private var selfCardHovered = false
 
     @StateObject private var junkScanner: JunkScanner
     @StateObject private var uninstaller = UninstallerModel()
@@ -31,29 +33,20 @@ struct MainWindowView: View {
 
     var body: some View {
         ZStack {
-            LinearGradient(
-                colors: selectedModule.backdropColors,
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .ignoresSafeArea()
-            .animation(.easeInOut(duration: 0.35), value: selectedModule)
-
-            if !reduceTransparency {
-                RadialGradient(
-                    colors: [selectedModule.primaryAccent.opacity(0.15), .clear],
-                    center: .topTrailing,
-                    startRadius: 40,
-                    endRadius: 500
-                )
-                .ignoresSafeArea()
-                .animation(.easeInOut(duration: 0.35), value: selectedModule)
+            if reduceTransparency {
+                Theme.windowBg
+                    .ignoresSafeArea()
+            } else {
+                WindowVisualEffectView(material: .underWindowBackground, blendingMode: .behindWindow)
+                    .ignoresSafeArea()
+                Theme.windowBg.opacity(0.90)
+                    .ignoresSafeArea()
             }
 
             HStack(spacing: 0) {
                 sidebar
                 Rectangle()
-                    .fill(Color.white.opacity(0.09))
+                    .fill(Theme.sidebarDivider)
                     .frame(width: 1)
                 detailContent
                     .padding(.top, 26)
@@ -80,42 +73,25 @@ struct MainWindowView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color(red: 0.98, green: 0.36, blue: 0.62),
-                                    Color(red: 0.55, green: 0.27, blue: 0.93),
-                                    Color(red: 0.16, green: 0.45, blue: 0.97)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 32, height: 32)
-                    Image(systemName: "paintbrush.pointed.fill")
-                        .font(.system(size: 14.5, weight: .bold))
-                        .foregroundStyle(.white)
-                }
+                AppBrandLogo(size: 30)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 5) {
                         Text("Süpürgeç")
                             .font(.system(size: 16, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Theme.primaryText)
                         if isDSHBuild {
                             Text("DSH TEST")
                                 .font(.system(size: 8.5, weight: .black, design: .rounded))
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(Theme.skyBlue)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1.5)
-                                .background(Capsule().fill(Color.orange.opacity(0.18)))
-                                .overlay(Capsule().strokeBorder(Color.orange.opacity(0.42), lineWidth: 1))
+                                .background(Capsule().fill(Theme.selectedFill))
+                                .overlay(Capsule().strokeBorder(Theme.selectedStroke, lineWidth: 1))
                         }
                     }
                     Text("Mac Bakım Stüdyosu")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Theme.faintText)
+                        .foregroundStyle(Theme.subtleText)
                 }
                 Spacer()
             }
@@ -147,11 +123,11 @@ struct MainWindowView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(monitor.isBusyTaskRunning ? Color.cyan : Theme.successGreen)
+                            .fill(monitor.isBusyTaskRunning ? Theme.iconPrimary : Theme.successGreen)
                             .frame(width: 6, height: 6)
                         Text(monitor.currentActivity)
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(monitor.isBusyTaskRunning ? Color.cyan : .white)
+                            .foregroundStyle(Theme.primaryText)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         Spacer(minLength: 0)
@@ -172,15 +148,13 @@ struct MainWindowView: View {
                     .lineLimit(1)
                 }
 
-                Divider().overlay(Color.white.opacity(0.09))
+                Divider().overlay(Theme.cardStroke)
 
-                HStack(spacing: 5) {
-                    Image(systemName: "internaldrive.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.cyan)
+                HStack(spacing: 6) {
+                    SemanticIconBadge(symbol: "internaldrive.fill", tint: Theme.skyBlue, boxSize: 20, iconSize: 10, cornerRadius: 5)
                     Text("SSD:")
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.primaryText)
                     Spacer()
                     Text("\((monitor.diskTotal - monitor.diskUsed).formattedBytes) boş")
                         .font(.system(size: 11, weight: .medium))
@@ -190,27 +164,20 @@ struct MainWindowView: View {
 
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.12))
+                        Capsule().fill(Theme.skyBlue.opacity(0.12))
                         Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color(red: 0.25, green: 0.78, blue: 1.0), Color(red: 0.98, green: 0.36, blue: 0.62)],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
+                            .fill(Theme.skyBlue)
                             .frame(width: max(6, geo.size.width * monitor.diskRatio))
                     }
                 }
-                .frame(height: 5)
+                .frame(height: 4)
             }
             .padding(12)
-            .background(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(Color.white.opacity(0.06))
-                    .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Color.white.opacity(0.09), lineWidth: 1))
-            )
+            .background(ProCardSurface(cornerRadius: 12, isHovered: selfCardHovered))
             .contentShape(Rectangle())
+            .onHover { h in
+                withAnimation(.easeOut(duration: 0.14)) { selfCardHovered = h }
+            }
             .onTapGesture {
                 withAnimation(.easeOut(duration: 0.2)) { selectedModule = .settings }
             }
@@ -220,7 +187,7 @@ struct MainWindowView: View {
 
             // En Alt Sürüm ve Katkı İmzası
             VStack(spacing: 2) {
-                Text("Alpha Sürüm 0.5")
+                Text("Alpha Sürüm 0.6")
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .foregroundStyle(Theme.subtleText)
                 Text("Ensar Gemici katkılarıyla")
@@ -231,33 +198,29 @@ struct MainWindowView: View {
             .padding(.vertical, 10)
         }
         .frame(width: 258)
-        .background(Theme.sidebarSolid)
+        .background(reduceTransparency ? Theme.sidebarSolid : Theme.sidebarSolid.opacity(0.95))
     }
 
     private func sidebarRow(_ mod: NavModule) -> some View {
         let active = selectedModule == mod
+        let hovered = hoveredModule == mod
         return Button {
             withAnimation(.easeOut(duration: 0.2)) {
                 selectedModule = mod
             }
         } label: {
-            HStack(spacing: 11) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(
-                            active
-                                ? LinearGradient(colors: mod.accentColors, startPoint: .topLeading, endPoint: .bottomTrailing)
-                                : LinearGradient(colors: [Color.white.opacity(0.09), Color.white.opacity(0.06)], startPoint: .top, endPoint: .bottom)
-                        )
-                        .frame(width: 28, height: 28)
-                    Image(systemName: mod.icon)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(active ? .white : mod.primaryAccent)
-                }
+            HStack(spacing: 10) {
+                SemanticIconBadge(
+                    symbol: mod.icon,
+                    tint: active ? Theme.skyBlue : mod.semanticTint,
+                    boxSize: 23,
+                    iconSize: 12,
+                    cornerRadius: 6
+                )
 
                 Text(mod.title)
                     .font(.system(size: 13.5, weight: active ? .semibold : .medium))
-                    .foregroundStyle(active ? .white : .white.opacity(0.78))
+                    .foregroundStyle(active ? Color.white : Theme.primaryText.opacity(0.86))
                     .lineLimit(1)
 
                 Spacer(minLength: 4)
@@ -265,45 +228,49 @@ struct MainWindowView: View {
                 if mod == .systemJunk && junkScanner.phase == .results && junkScanner.selectedSize > 0 {
                     Text(junkScanner.selectedSize.formattedBytes)
                         .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.dangerRed)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(Capsule().fill(mod.primaryAccent.opacity(0.55)))
+                        .background(Capsule().fill(Theme.dangerRed.opacity(0.14)))
+                        .overlay(Capsule().strokeBorder(Theme.dangerRed.opacity(0.38), lineWidth: 1))
                 } else if mod == .memoryMonitor {
                     Text(String(format: "%%%.0f", monitor.memoryRatio * 100))
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(active ? .white : Theme.subtleText)
+                        .foregroundStyle(active ? Color.white : Theme.subtleText)
                         .monospacedDigit()
                 } else if mod == .cpuMonitor {
                     Text("%\(monitor.cpuPercentInt)")
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(active ? .white : Theme.subtleText)
+                        .foregroundStyle(active ? Color.white : Theme.subtleText)
                         .monospacedDigit()
                 } else if mod == .fanMonitor {
                     Text(String(format: "%.0f°C", monitor.cpuTemperature))
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(active ? .white : Theme.subtleText)
+                        .foregroundStyle(active ? Color.white : Theme.subtleText)
                         .monospacedDigit()
                 } else if mod == .diskMonitor {
                     Text("\((monitor.diskTotal - monitor.diskUsed).formattedBytes)")
                         .font(.system(size: 10, weight: .medium, design: .rounded))
-                        .foregroundStyle(active ? .white : Theme.faintText)
+                        .foregroundStyle(active ? Color.white : Theme.subtleText)
                         .monospacedDigit()
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.vertical, 6.5)
             .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(active ? Color.white.opacity(0.13) : .clear)
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(active ? Theme.selectedFill : (hovered ? Theme.cardHoverFill.opacity(0.75) : .clear))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(active ? Color.white.opacity(0.16) : .clear, lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(active ? Theme.selectedStroke : .clear, lineWidth: 1)
                     )
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { h in
+            hoveredModule = h ? mod : (hoveredModule == mod ? nil : hoveredModule)
+        }
     }
 
     // MARK: - Sağ İçerik Alanı

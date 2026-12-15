@@ -145,8 +145,8 @@ final class SystemMonitor: ObservableObject {
     var memoryPressureTint: Color {
         switch memoryPressureState {
         case .low: return Theme.successGreen
-        case .moderate: return .orange
-        case .high: return .pink
+        case .moderate: return Theme.warningAmber
+        case .high: return Theme.dangerRed
         }
     }
 
@@ -189,13 +189,13 @@ final class SystemMonitor: ObservableObject {
         case .moderate:
             return (
                 "Dengeli · Orta Yoğunluk",
-                .orange,
+                Theme.warningAmber,
                 "RAM doluluk oranı yüksek ve macOS çoklu görevi dengelemek için \(memCompressed.formattedMemory) pasif belleği sıkıştırıyor\(swapUsed >= 64 * 1024 * 1024 ? " (Takas: \(swapUsed.formattedMemory))" : ""). Ağır işlerde RAM boşaltabilirsiniz."
             )
         case .high:
             return (
                 "Yüksek Bellek Baskısı",
-                .pink,
+                Theme.dangerRed,
                 "Fiziksel RAM yoğun dolu (\(memCompressed.formattedMemory) sıkıştırılmış\(swapUsed >= 64 * 1024 * 1024 ? ", \(swapUsed.formattedMemory) SSD takas" : "")). Kullanmadığınız ağır uygulamaları kapatmanız veya RAM boşaltmanız hız kazandırır."
             )
         }
@@ -379,60 +379,45 @@ final class SystemMonitor: ObservableObject {
 
     func readThermalAndFans() {
         let snap = ThermalHardwareReader.sample()
+        let fanService = FanThermalService.shared
         cpuTemperature = snap.cpuAverage
         cpuMaxTemperature = snap.cpuMax
         gpuTemperature = snap.gpuAverage
         ssdTemperature = snap.ssdTemp
         batteryTemperature = snap.batteryTemp
         thermalSensors = snap.sensors
-        fans = snap.fans
+        fans = snap.fans.map { fan in
+            FanReading(
+                id: fan.id,
+                name: fan.name,
+                actualRPM: fan.actualRPM,
+                minRPM: fan.minRPM,
+                maxRPM: fan.maxRPM,
+                targetRPM: fanService.isManualMode ? fanService.effectiveTargetRPM(for: fan) : fan.targetRPM,
+                isManualMode: fanService.isManualMode
+            )
+        }
 
         cpuTempHistory.append(snap.cpuAverage)
         if cpuTempHistory.count > 60 { cpuTempHistory.removeFirst() }
         gpuTempHistory.append(snap.gpuAverage)
         if gpuTempHistory.count > 60 { gpuTempHistory.removeFirst() }
-
-        guard !isApplyingFanControl else { return }
-
-        let manualFans = snap.fans.filter { $0.isManualMode }
-
-        // SMC yazımları birkaç yüz milisaniye gecikmeli yansır; hemen sonra gelen
-        // okumada fanı yanlışlıkla "otomatik" sanıp seçili profili sıfırlama.
-        if Date().timeIntervalSince(lastFanCommandAt) > 3.0 {
-            if manualFans.isEmpty {
-                if activeFanPreset != .auto { activeFanPreset = .auto }
-            } else if activeFanPreset == .auto {
-                activeFanPreset = Self.inferFanPreset(from: snap.fans)
-            }
-        }
-
-        // Güvenlik: manuel düşük devirde CPU tehlikeli sıcaklığa çıkarsa otomatik moda dön.
-        // Yalnızca yardımcı zaten kuruluysa (tekrar tekrar parola sormamak için) ve 60 sn'de bir dene.
-        let helperReady = FileManager.default.isExecutableFile(atPath: SMCBridge.helperPath)
-            && FileManager.default.fileExists(atPath: Shell.sudoersPath)
-        if !manualFans.isEmpty,
-           snap.cpuMax >= 98.0,
-           helperReady,
-           Date().timeIntervalSince(lastEmergencyFanRevertAt) > 60.0 {
-            lastEmergencyFanRevertAt = Date()
-            fanControlMessage = String(format: "⚠️ CPU %.0f °C — güvenlik için fan otomatik moda alınıyor.", snap.cpuMax)
-            applyFanPreset(.auto)
-        }
     }
 
-    /// SMC'deki gerçek manuel modu ve hedef devirleri okuyarak hangi profilin aktif olduğunu tahmin eder.
-    private static func inferFanPreset(from fans: [FanReading]) -> FanControlPreset {
-        let manual = fans.filter { $0.isManualMode }
-        guard !manual.isEmpty else { return .auto }
-        let ratios = manual.map { fan -> Double in
-            let span = max(1, fan.maxRPM - fan.minRPM)
-            return min(max((fan.targetRPM - fan.minRPM) / span, 0), 1)
+    private func syncFansWithProfile() {
+        let fanService = FanThermalService.shared
+        activeFanPreset = fanService.activeProfile
+        fans = fans.map { fan in
+            FanReading(
+                id: fan.id,
+                name: fan.name,
+                actualRPM: fan.actualRPM,
+                minRPM: fan.minRPM,
+                maxRPM: fan.maxRPM,
+                targetRPM: fanService.isManualMode ? fanService.effectiveTargetRPM(for: fan) : fan.targetRPM,
+                isManualMode: fanService.isManualMode
+            )
         }
-        let average = ratios.reduce(0, +) / Double(ratios.count)
-        if average <= 0.08 { return .silent }
-        if average >= 0.92 { return .turbo }
-        if abs(average - 0.5) <= 0.10 { return .balanced }
-        return .custom
     }
 
     /// Fan paneli açıldığında çağrılır: kilidi (F%dMd = 1) arka planda önceden çözer,
@@ -443,7 +428,8 @@ final class SystemMonitor: ObservableObject {
 
     func applyFanPreset(_ preset: FanControlPreset) {
         guard preset != .custom else { return }
-        activeFanPreset = preset
+        FanThermalService.shared.selectProfile(preset, fans: fans)
+        syncFansWithProfile()
         pendingFanAction = .preset(preset)
         drainPendingFanActions()
     }
@@ -452,16 +438,8 @@ final class SystemMonitor: ObservableObject {
         fanSliderDebounce?.cancel()
         fanSliderDebounce = nil
         let targetInt = Int(rpm.rounded())
-        if let f = fans.first(where: { $0.id == fanIndex }) {
-            let span = max(1, f.maxRPM - f.minRPM)
-            let ratio = (Double(targetInt) - f.minRPM) / span
-            if ratio <= 0.03 { activeFanPreset = .silent }
-            else if ratio >= 0.97 { activeFanPreset = .turbo }
-            else if abs(ratio - 0.50) <= 0.04 { activeFanPreset = .balanced }
-            else { activeFanPreset = .custom }
-        } else {
-            activeFanPreset = .custom
-        }
+        FanThermalService.shared.selectCustomRPM(fanIndex: fanIndex, rpm: Double(targetInt), fans: fans)
+        syncFansWithProfile()
         pendingFanAction = .customRPM(fanIndex: fanIndex, rpm: Double(targetInt))
         drainPendingFanActions()
     }

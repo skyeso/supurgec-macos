@@ -114,22 +114,22 @@ struct OptimizationView: View {
 
     private func tabCard(_ t: Tab, count: String, subtitle: String) -> some View {
         let active = tab == t
+        let tabTint: Color = (t == .processes) ? Theme.warningAmber : (t == .agents ? Theme.successGreen : Theme.skyBlue)
         return Button {
             tab = t
         } label: {
             HStack(alignment: .top, spacing: 11) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(active ? colors[0].opacity(0.28) : Color.white.opacity(0.07))
-                        .frame(width: 38, height: 38)
-                    Image(systemName: t.icon)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(active ? colors[0] : .white.opacity(0.78))
-                }
+                SemanticIconBadge(
+                    symbol: t.icon,
+                    tint: active ? Theme.skyBlue : tabTint,
+                    boxSize: 28,
+                    iconSize: 14,
+                    cornerRadius: 7
+                )
                 VStack(alignment: .leading, spacing: 3) {
                     Text(t.rawValue)
                         .font(.system(size: 13.5, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(active ? Color.white : Theme.primaryText)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(subtitle)
                         .font(.system(size: 11.5))
@@ -137,20 +137,13 @@ struct OptimizationView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Text(count)
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(colors[0])
+                        .foregroundStyle(active ? Theme.skyBlue : Theme.subtleText)
                 }
                 Spacer(minLength: 0)
             }
             .padding(13)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(active ? colors[0].opacity(0.18) : Theme.cardSolid)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(active ? colors[0].opacity(0.58) : Theme.cardStroke, lineWidth: 1)
-                    )
-            )
+            .background(ProCardSurface(cornerRadius: 12, isSelected: active))
         }
         .buttonStyle(.plain)
     }
@@ -195,48 +188,47 @@ struct OptimizationView: View {
                                 if let icon = item.icon {
                                     Image(nsImage: icon)
                                         .resizable()
-                                        .frame(width: 36, height: 36)
+                                        .frame(width: 32, height: 32)
                                 } else {
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .fill(recColor.opacity(0.18))
-                                            .frame(width: 36, height: 36)
-                                        Image(systemName: "gearshape.2.fill")
-                                            .font(.system(size: 16, weight: .semibold))
-                                            .foregroundStyle(recColor)
-                                    }
+                                    Image(systemName: "gearshape.2.fill")
+                                        .font(.system(size: 17, weight: .medium))
+                                        .foregroundStyle(Theme.iconSecondary)
+                                        .frame(width: 32, height: 32)
                                 }
 
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 8) {
                                         Text(item.friendlyTitle)
                                             .font(.system(size: 13.5, weight: .bold))
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(Theme.primaryText)
                                             .fixedSize(horizontal: false, vertical: true)
 
-                                        Text(item.recommendation.badgeTitle)
-                                            .font(.system(size: 10.5, weight: .bold))
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 2)
-                                            .background(Capsule().fill(recColor.opacity(0.20)))
-                                            .foregroundStyle(recColor)
+                                        HStack(spacing: 4) {
+                                            Circle().fill(recColor).frame(width: 5, height: 5)
+                                            Text(item.recommendation.badgeTitle)
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundStyle(Theme.subtleText)
+                                        }
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(Color.white.opacity(0.05)))
 
                                         Text(item.scope.rawValue)
                                             .font(.system(size: 10, weight: .medium))
                                             .padding(.horizontal, 7)
                                             .padding(.vertical, 2)
-                                            .background(Capsule().fill(Color.white.opacity(0.08)))
+                                            .background(Capsule().fill(Color.white.opacity(0.05)))
                                             .foregroundStyle(Theme.subtleText)
                                     }
 
                                     Text(item.plainExplanation)
                                         .font(.system(size: 12))
-                                        .foregroundStyle(.white.opacity(0.86))
+                                        .foregroundStyle(Theme.primaryText.opacity(0.88))
                                         .fixedSize(horizontal: false, vertical: true)
 
-                                    Text("💡 \(item.impactNote)")
+                                    Text(item.impactNote)
                                         .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(recColor.opacity(0.95))
+                                        .foregroundStyle(Theme.subtleText)
                                         .fixedSize(horizontal: false, vertical: true)
 
                                     Text("Teknik ad: \(item.label)")
@@ -253,17 +245,13 @@ struct OptimizationView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Theme.primaryText)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 7)
                                     .background(
-                                        Capsule().fill(
-                                            item.recommendation == .orphaned
-                                                ? Color.pink.opacity(0.45)
-                                                : (item.recommendation == .safeToDisable
-                                                    ? Theme.successGreen.opacity(0.32)
-                                                    : Color.white.opacity(0.11))
-                                        )
+                                        Capsule()
+                                            .fill(Theme.neutralBtnFill)
+                                            .overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1))
                                     )
                                     .fixedSize()
                                 }
@@ -283,10 +271,10 @@ struct OptimizationView: View {
 
     private func recommendationColor(_ rec: ServiceRecommendation) -> Color {
         switch rec {
-        case .orphaned: return .pink
+        case .orphaned: return Theme.dangerRed
         case .safeToDisable: return Theme.successGreen
-        case .keepIfUsed: return .orange
-        case .optional: return .cyan
+        case .keepIfUsed: return Theme.warningAmber
+        case .optional: return Theme.iconSecondary
         }
     }
 
@@ -297,10 +285,14 @@ struct OptimizationView: View {
         } label: {
             Text(title)
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(selected ? .white : Theme.subtleText)
+                .foregroundStyle(selected ? Theme.primaryText : Theme.subtleText)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 5)
-                .background(Capsule().fill(selected ? colors[0].opacity(0.32) : Color.white.opacity(0.06)))
+                .background(
+                    Capsule()
+                        .fill(selected ? Theme.selectedFill : Color.white.opacity(0.04))
+                        .overlay(Capsule().strokeBorder(selected ? Theme.selectedStroke : Color.clear, lineWidth: 1))
+                )
         }
         .buttonStyle(.plain)
     }
@@ -313,7 +305,7 @@ struct OptimizationView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Label(err, systemImage: "lock.shield")
                         .font(.system(size: 13))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Theme.warningAmber)
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Sistem Ayarları › Giriş Öğeleri'ni Aç") {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
@@ -328,7 +320,7 @@ struct OptimizationView: View {
                     .background(Capsule().fill(colors[0].opacity(0.35)))
                 }
                 .padding(14)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Color.orange.opacity(0.12)))
+                .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.04)).overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardStroke, lineWidth: 1)))
             } else if model.loginItems.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "checkmark.seal.fill")
@@ -452,13 +444,13 @@ struct OptimizationView: View {
 
                             Text(String(format: "%%%.1f", proc.cpu))
                                 .font(.system(size: 13, weight: model.sortOrder == .cpu ? .bold : .medium, design: .rounded))
-                                .foregroundStyle(proc.cpu > 40 ? Color.pink : (model.sortOrder == .cpu ? .white : Theme.subtleText))
+                                .foregroundStyle(proc.cpu > 40 ? Theme.warningAmber : (model.sortOrder == .cpu ? Theme.primaryText : Theme.subtleText))
                                 .monospacedDigit()
                                 .frame(width: 105, alignment: .trailing)
 
                             Text(proc.memoryMB >= 1024 ? String(format: "%.2f GB", proc.memoryMB / 1024.0) : String(format: "%.0f MB", proc.memoryMB))
                                 .font(.system(size: 13, weight: model.sortOrder == .memory ? .bold : .medium, design: .rounded))
-                                .foregroundStyle(model.sortOrder == .memory ? .white : Theme.subtleText)
+                                .foregroundStyle(model.sortOrder == .memory ? Theme.primaryText : Theme.subtleText)
                                 .monospacedDigit()
                                 .frame(width: 115, alignment: .trailing)
 
@@ -469,17 +461,17 @@ struct OptimizationView: View {
                                         .foregroundStyle(Theme.faintText)
                                         .padding(.horizontal, 9)
                                         .padding(.vertical, 5)
-                                        .background(Capsule().fill(Color.white.opacity(0.06)))
+                                        .background(Capsule().fill(Color.white.opacity(0.05)))
                                 } else {
                                     Button("Sonlandır") {
                                         model.kill(proc)
                                     }
                                     .buttonStyle(.plain)
                                     .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Theme.primaryText)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 5)
-                                    .background(Capsule().fill(Color.red.opacity(0.34)))
+                                    .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                                 }
                             }
                             .frame(width: 112, alignment: .trailing)

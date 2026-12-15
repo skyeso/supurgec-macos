@@ -124,70 +124,82 @@ enum NavModule: String, CaseIterable, Identifiable {
         }
     }
 
-    var accentColors: [Color] {
+    var semanticTint: Color {
         switch self {
-        case .smartScan:
-            return [Color(red: 0.25, green: 0.78, blue: 1.00), Color(red: 0.58, green: 0.35, blue: 0.98), Color(red: 0.98, green: 0.34, blue: 0.66)]
-        case .memoryMonitor:
-            return [Color(red: 0.20, green: 0.88, blue: 0.64), Color(red: 0.16, green: 0.72, blue: 0.96), Color(red: 0.48, green: 0.38, blue: 0.96)]
-        case .cpuMonitor:
-            return [Color(red: 0.68, green: 0.40, blue: 1.00), Color(red: 0.96, green: 0.36, blue: 0.68), Color(red: 0.28, green: 0.68, blue: 1.00)]
+        case .memoryMonitor, .optimization:
+            return Theme.successGreen
+        case .cpuMonitor, .diskMonitor, .networkMonitor, .smartScan, .maintenance, .settings:
+            return Theme.skyBlue
         case .fanMonitor:
-            return [Color(red: 1.00, green: 0.54, blue: 0.24), Color(red: 0.98, green: 0.32, blue: 0.56), Color(red: 0.32, green: 0.76, blue: 1.00)]
-        case .diskMonitor:
-            return [Color(red: 0.22, green: 0.78, blue: 1.00), Color(red: 0.38, green: 0.48, blue: 0.98), Color(red: 0.92, green: 0.36, blue: 0.68)]
-        case .networkMonitor:
-            return [Color(red: 0.18, green: 0.84, blue: 0.88), Color(red: 0.20, green: 0.60, blue: 0.98), Color(red: 0.98, green: 0.60, blue: 0.24)]
-        case .systemJunk:
-            return [Color(red: 0.99, green: 0.34, blue: 0.62), Color(red: 0.88, green: 0.26, blue: 0.78), Color(red: 0.42, green: 0.36, blue: 0.96)]
-        case .uninstaller:
-            return [Color(red: 0.20, green: 0.66, blue: 1.00), Color(red: 0.32, green: 0.42, blue: 0.98), Color(red: 0.62, green: 0.32, blue: 0.95)]
-        case .optimization:
-            return [Color(red: 1.00, green: 0.62, blue: 0.22), Color(red: 0.98, green: 0.36, blue: 0.52), Color(red: 0.68, green: 0.28, blue: 0.92)]
-        case .maintenance:
-            return [Color(red: 0.68, green: 0.36, blue: 1.00), Color(red: 0.96, green: 0.35, blue: 0.68), Color(red: 0.26, green: 0.72, blue: 0.98)]
-        case .settings:
-            return [Color(red: 0.22, green: 0.82, blue: 0.86), Color(red: 0.40, green: 0.48, blue: 0.98), Color(red: 0.88, green: 0.36, blue: 0.72)]
+            return Theme.warningAmber
+        case .systemJunk, .uninstaller:
+            return Theme.dangerRed
         }
     }
 
-    var primaryAccent: Color { accentColors[0] }
+    var accentColors: [Color] {
+        [semanticTint, Theme.skyBlue, Theme.accentBlue]
+    }
+
+    var primaryAccent: Color { semanticTint }
 
     var backdropColors: [Color] {
+        [Theme.windowBg, Theme.windowBg, Theme.windowBg]
+    }
+}
+
+extension ThermalSensorCategory {
+    var semanticTint: Color {
         switch self {
-        case .smartScan:
-            return [Color(red: 0.10, green: 0.10, blue: 0.20), Color(red: 0.07, green: 0.08, blue: 0.15), Color(red: 0.05, green: 0.06, blue: 0.10)]
-        case .memoryMonitor:
-            return [Color(red: 0.07, green: 0.14, blue: 0.18), Color(red: 0.07, green: 0.09, blue: 0.15), Color(red: 0.05, green: 0.06, blue: 0.10)]
-        case .cpuMonitor:
-            return [Color(red: 0.13, green: 0.09, blue: 0.22), Color(red: 0.08, green: 0.08, blue: 0.15), Color(red: 0.05, green: 0.06, blue: 0.10)]
-        case .fanMonitor:
-            return [Color(red: 0.17, green: 0.10, blue: 0.16), Color(red: 0.09, green: 0.08, blue: 0.15), Color(red: 0.05, green: 0.06, blue: 0.10)]
-        case .diskMonitor:
-            return [Color(red: 0.08, green: 0.12, blue: 0.22), Color(red: 0.07, green: 0.08, blue: 0.15), Color(red: 0.05, green: 0.06, blue: 0.10)]
-        case .networkMonitor:
-            return [Color(red: 0.07, green: 0.13, blue: 0.21), Color(red: 0.07, green: 0.09, blue: 0.15), Color(red: 0.05, green: 0.06, blue: 0.10)]
-        case .systemJunk:
-            return [Color(red: 0.15, green: 0.09, blue: 0.19), Color(red: 0.08, green: 0.08, blue: 0.15), Color(red: 0.05, green: 0.06, blue: 0.10)]
-        case .uninstaller:
-            return [Color(red: 0.08, green: 0.12, blue: 0.22), Color(red: 0.07, green: 0.08, blue: 0.15), Color(red: 0.05, green: 0.06, blue: 0.10)]
-        case .optimization:
-            return [Color(red: 0.16, green: 0.10, blue: 0.17), Color(red: 0.09, green: 0.08, blue: 0.15), Color(red: 0.05, green: 0.06, blue: 0.10)]
-        case .maintenance:
-            return [Color(red: 0.13, green: 0.09, blue: 0.21), Color(red: 0.08, green: 0.08, blue: 0.15), Color(red: 0.05, green: 0.06, blue: 0.10)]
-        case .settings:
-            return [Color(red: 0.09, green: 0.13, blue: 0.21), Color(red: 0.07, green: 0.08, blue: 0.15), Color(red: 0.05, green: 0.06, blue: 0.10)]
+        case .cpu: return Theme.skyBlue
+        case .gpu: return Theme.warningAmber
+        case .memory: return Theme.successGreen
+        case .storage: return Theme.skyBlue
+        case .battery: return Theme.successGreen
         }
     }
 }
 
 enum Theme {
-    static let sidebarSolid = Color(red: 0.065, green: 0.070, blue: 0.125)
-    static let cardSolid = Color(red: 0.115, green: 0.120, blue: 0.195)
-    static let cardFill = Color(red: 0.125, green: 0.130, blue: 0.210).opacity(0.82)
-    static let cardHover = Color.white.opacity(0.085)
-    static let cardStroke = Color.white.opacity(0.11)
-    static let subtleText = Color.white.opacity(0.70)
-    static let faintText = Color.white.opacity(0.46)
-    static let successGreen = Color(red: 0.22, green: 0.88, blue: 0.62)
+    // Raycast / macOS Pro Dengeli Koyu Palet
+    static let windowBg = Color(red: 18 / 255, green: 18 / 255, blue: 21 / 255)           // #121215
+    static let sidebarSolid = Color(red: 24 / 255, green: 24 / 255, blue: 28 / 255)       // #18181C
+    static let sidebarDivider = Color.white.opacity(0.08)                                 // white %8
+    static let cardSolid = Color(red: 29 / 255, green: 29 / 255, blue: 34 / 255)          // #1D1D22
+    static let cardFill = Color(red: 29 / 255, green: 29 / 255, blue: 34 / 255).opacity(0.94)
+    static let cardHoverFill = Color(red: 37 / 255, green: 37 / 255, blue: 44 / 255)      // #25252C
+    static let cardHover = Color(red: 37 / 255, green: 37 / 255, blue: 44 / 255)          // #25252C
+    static let cardStroke = Color.white.opacity(0.10)                                     // white %10
+    static let cardRimGradient = LinearGradient(
+        colors: [Color.white.opacity(0.17), Color.white.opacity(0.10), Color.white.opacity(0.08)],
+        startPoint: .top,
+        endPoint: .bottom
+    )
+
+    // Tek İmza Vurgu Rengi (#0A84FF / #38BDF8)
+    static let accentBlue = Color(red: 10 / 255, green: 132 / 255, blue: 255 / 255)       // #0A84FF
+    static let accentBlueHover = Color(red: 28 / 255, green: 146 / 255, blue: 255 / 255)
+    static let skyBlue = Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255)          // #38BDF8
+    static let selectedFill = Color(red: 10 / 255, green: 132 / 255, blue: 255 / 255).opacity(0.16)
+    static let selectedStroke = Color(red: 56 / 255, green: 189 / 255, blue: 248 / 255).opacity(0.45)
+
+    // Nötr İkincil Buton Yüzeyleri
+    static let neutralBtnFill = Color(red: 37 / 255, green: 37 / 255, blue: 44 / 255)     // #25252C
+    static let neutralBtnStroke = Color.white.opacity(0.12)
+
+    // Birincil Aksiyon Butonları (#0A84FF + Beyaz Yazı)
+    static let primaryBtnBg = Color(red: 10 / 255, green: 132 / 255, blue: 255 / 255)     // #0A84FF
+    static let primaryBtnFg = Color.white
+
+    // Tipografi & İkon Tonları
+    static let iconPrimary = Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255)     // #F5F5F7
+    static let iconSecondary = Color(red: 152 / 255, green: 152 / 255, blue: 159 / 255)   // #98989F
+    static let primaryText = Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255)     // #F5F5F7
+    static let subtleText = Color(red: 152 / 255, green: 152 / 255, blue: 159 / 255)      // #98989F
+    static let faintText = Color(red: 152 / 255, green: 152 / 255, blue: 159 / 255).opacity(0.76)
+
+    // Semantik Pro Metrik Renkleri
+    static let successGreen = Color(red: 52 / 255, green: 211 / 255, blue: 153 / 255)     // #34D399 Yumuşak zümrüt
+    static let warningAmber = Color(red: 251 / 255, green: 191 / 255, blue: 36 / 255)     // #FBBF24 Sıcak kehribar
+    static let dangerRed = Color(red: 248 / 255, green: 113 / 255, blue: 113 / 255)       // #F87171 Yumuşak mercan
 }

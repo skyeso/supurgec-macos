@@ -1,6 +1,130 @@
 import SwiftUI
+import AppKit
 
-/// CleanMyMac tarzı alt merkez yuvarlak aksiyon butonu (boştayken sıfır GPU tüketir).
+/// macOS yerel cam/derinlik katmanı (NSVisualEffectView).
+struct WindowVisualEffectView: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .underWindowBackground
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = material
+        v.blendingMode = blendingMode
+        v.state = .active
+        v.appearance = NSAppearance(named: .darkAqua)
+        return v
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+    }
+}
+
+/// Semantik Pro ikon rozeti (%12 opaklıkta yumuşak zemin kutusu ile).
+struct SemanticIconBadge: View {
+    let symbol: String
+    let tint: Color
+    var boxSize: CGFloat = 26
+    var iconSize: CGFloat = 13
+    var cornerRadius: CGFloat = 7
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(tint.opacity(0.12))
+            Image(systemName: symbol)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundStyle(tint)
+        }
+        .frame(width: boxSize, height: boxSize)
+    }
+}
+
+/// Uygulama içi marka logosu (yeni AppIcon.icns ile birebir uyumlu mini rozet).
+struct AppBrandLogo: View {
+    var size: CGFloat = 28
+
+    var body: some View {
+        if let appIcon = NSApp.applicationIconImage {
+            Image(nsImage: appIcon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: size, height: size)
+        } else {
+            SemanticIconBadge(
+                symbol: "paintbrush.pointed.fill",
+                tint: Theme.skyBlue,
+                boxSize: size,
+                iconSize: size * 0.5,
+                cornerRadius: size * 0.25
+            )
+        }
+    }
+}
+
+/// Birincil butonlar için derin macOS Pro mavisi (#0A84FF) + çok hafif üst parlaklık katmanı (gölgesiz).
+struct ProPrimaryFill<S: InsettableShape>: View {
+    let shape: S
+    var isDisabled: Bool = false
+    var isHovered: Bool = false
+
+    var body: some View {
+        shape
+            .fill(isDisabled ? Theme.cardHoverFill : (isHovered ? Theme.accentBlueHover : Theme.primaryBtnBg))
+            .overlay(
+                shape.fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(isDisabled ? 0.0 : 0.11), Color.clear],
+                        startPoint: .top,
+                        endPoint: .center
+                    )
+                )
+            )
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(isDisabled ? 0.08 : 0.24),
+                            Color.white.opacity(isDisabled ? 0.05 : 0.06)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1
+                )
+            )
+    }
+}
+
+/// Hover durumunda #25252C'ye yükselen Raycast / macOS Pro kart yüzeyi (12px köşe, üst parlama kenarlık).
+struct ProCardSurface: View {
+    var cornerRadius: CGFloat = 12
+    var isHovered: Bool = false
+    var isSelected: Bool = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let fill: Color = isSelected
+            ? Theme.selectedFill
+            : (isHovered ? Theme.cardHoverFill : (reduceTransparency ? Theme.cardSolid : Theme.cardFill))
+
+        shape
+            .fill(fill)
+            .overlay(
+                Group {
+                    if isSelected {
+                        shape.strokeBorder(Theme.selectedStroke, lineWidth: 1)
+                    } else {
+                        shape.strokeBorder(Theme.cardRimGradient, lineWidth: 1)
+                    }
+                }
+            )
+    }
+}
+
+/// Yuvarlak birincil aksiyon butonu (#0A84FF + hafif üst parlaklık, gölgesiz, boştayken sıfır GPU tüketir).
 struct OrbActionButton: View {
     let title: String
     var colors: [Color]
@@ -15,66 +139,23 @@ struct OrbActionButton: View {
         Button(action: action) {
             ZStack {
                 Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [colors.first!.opacity(hovered ? 0.38 : 0.22), .clear],
-                            center: .center,
-                            startRadius: 20,
-                            endRadius: 58
-                        )
-                    )
-                    .frame(width: 112, height: 112)
-
-                Circle()
-                    .strokeBorder(
-                        AngularGradient(
-                            colors: colors + [colors.first!],
-                            center: .center
-                        ),
-                        lineWidth: isBusy ? 3.0 : 1.6
-                    )
+                    .strokeBorder(Theme.skyBlue.opacity(isBusy ? 0.75 : 0.32), lineWidth: isBusy ? 1.8 : 1.0)
                     .frame(width: 92, height: 92)
                     .rotationEffect(.degrees(isBusy && spin ? 360 : 0))
-                    .opacity(isDisabled ? 0.3 : 0.85)
+                    .opacity(isDisabled ? 0.25 : 0.9)
 
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: isDisabled
-                                ? [Color(red: 0.18, green: 0.19, blue: 0.26), Color(red: 0.13, green: 0.14, blue: 0.20)]
-                                : colors,
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
+                ProPrimaryFill(shape: Circle(), isDisabled: isDisabled, isHovered: hovered)
                     .frame(width: 78, height: 78)
-                    .overlay(
-                        Circle()
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.32), .clear],
-                                    startPoint: .top,
-                                    endPoint: .center
-                                )
-                            )
-                            .padding(2)
-                    )
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
-                    )
-                    .shadow(color: colors.first!.opacity(isDisabled ? 0 : 0.42), radius: hovered ? 20 : 12, y: 5)
-                    .scaleEffect(hovered && !isDisabled ? 1.05 : 1.0)
 
                 if isBusy {
                     ProgressView()
                         .progressViewStyle(.circular)
                         .controlSize(.regular)
-                        .tint(.white)
+                        .tint(Theme.primaryBtnFg)
                 } else {
                     Text(title)
                         .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(isDisabled ? Theme.subtleText : Theme.primaryBtnFg)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 6)
                 }
@@ -84,7 +165,7 @@ struct OrbActionButton: View {
         .buttonStyle(.plain)
         .disabled(isDisabled || isBusy)
         .onHover { h in
-            withAnimation(.spring(response: 0.25, dampingFraction: 0.75)) { hovered = h }
+            withAnimation(.easeOut(duration: 0.15)) { hovered = h }
         }
         .onChange(of: isBusy) { _, busy in
             if busy {
@@ -106,7 +187,7 @@ struct OrbActionButton: View {
     }
 }
 
-/// Gerçek boyutlandırılabilir 3B ikon rozeti (yalnızca tarama sırasında döner, boştayken sıfır GPU harcar).
+/// Dengeli Pro ikon madalyonu (semantik %12 yumuşak zemin, sıfır neon gradyan, boştayken sıfır GPU harcar).
 struct HeroMedallion: View {
     let symbol: String
     let colors: [Color]
@@ -117,69 +198,33 @@ struct HeroMedallion: View {
 
     var body: some View {
         let plate = size * 0.54
-        let corner = plate * 0.29
+        let corner = plate * 0.26
+        let tint = colors.first ?? Theme.skyBlue
         ZStack {
             Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [colors[0].opacity(0.32), colors[1].opacity(0.14), .clear],
-                        center: .center,
-                        startRadius: size * 0.06,
-                        endRadius: size * 0.50
-                    )
-                )
-                .frame(width: size, height: size)
-
-            Circle()
-                .strokeBorder(
-                    AngularGradient(
-                        colors: [.clear, colors[0].opacity(0.65), colors.last!.opacity(0.65), .clear],
-                        center: .center
-                    ),
-                    lineWidth: scanning ? 2.4 : 1.2
-                )
+                .strokeBorder(tint.opacity(scanning ? 0.65 : 0.25), lineWidth: scanning ? 1.8 : 1.0)
                 .frame(width: size * 0.75, height: size * 0.75)
                 .rotationEffect(.degrees(scanning && orbit ? 360 : 0))
 
             Circle()
-                .strokeBorder(Color.white.opacity(0.09), style: StrokeStyle(lineWidth: 1, dash: [5, 7]))
+                .strokeBorder(Theme.cardStroke, style: StrokeStyle(lineWidth: 1, dash: [5, 7]))
                 .frame(width: size * 0.88, height: size * 0.88)
 
             RoundedRectangle(cornerRadius: corner, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [colors[0], colors[1], colors.last!],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
+                .fill(Theme.cardSolid)
+                .overlay(
+                    RoundedRectangle(cornerRadius: corner, style: .continuous)
+                        .fill(tint.opacity(0.12))
                 )
                 .frame(width: plate, height: plate)
                 .overlay(
                     RoundedRectangle(cornerRadius: corner, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.36), .clear],
-                                startPoint: .topLeading,
-                                endPoint: .center
-                            )
-                        )
+                        .strokeBorder(Theme.cardRimGradient, lineWidth: 1)
                 )
-                .overlay(
-                    RoundedRectangle(cornerRadius: corner, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.38), lineWidth: 1.2)
-                )
-                .shadow(color: colors[0].opacity(0.40), radius: 20, y: 9)
 
             Image(systemName: symbol)
-                .font(.system(size: plate * 0.42, weight: .semibold))
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [.white, Color.white.opacity(0.86)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
+                .font(.system(size: plate * 0.42, weight: .medium))
+                .foregroundStyle(tint)
         }
         .frame(width: size, height: size)
         .onChange(of: scanning) { _, active in
@@ -202,27 +247,19 @@ struct HeroMedallion: View {
     }
 }
 
-/// Saydamlığı Azalt ayarına uyumlu kart kapsayıcısı.
+/// Saydamlığı Azalt ayarına uyumlu 12px köşeli, üst parlamalı Pro kart kapsayıcısı.
 struct GlassCard<Content: View>: View {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     var padding: CGFloat = 16
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         content()
             .padding(padding)
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(reduceTransparency ? Theme.cardSolid : Theme.cardFill)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Theme.cardStroke, lineWidth: 1)
-                    )
-            )
+            .background(ProCardSurface(cornerRadius: 12))
     }
 }
 
-/// Modül özellik satırı (karşılama ekranlarında tam metin sarma destekli).
+/// Modül özellik satırı (%12 semantik zemin kutulu Pro ikon).
 struct FeatureRow: View {
     let icon: String
     let color: Color
@@ -231,22 +268,11 @@ struct FeatureRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(color.opacity(0.20))
-                    .frame(width: 40, height: 40)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(color.opacity(0.38), lineWidth: 1)
-                    )
-                Image(systemName: icon)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(color)
-            }
+            SemanticIconBadge(symbol: icon, tint: color, boxSize: 32, iconSize: 15, cornerRadius: 8)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.primaryText)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(subtitle)
                     .font(.system(size: 12.5))
@@ -258,10 +284,10 @@ struct FeatureRow: View {
     }
 }
 
-/// Özel onay kutusu (CleanMyMac yuvarlak tik stili).
+/// Özel onay kutusu (#0A84FF vurgu + net beyaz tik).
 struct RoundCheckbox: View {
     @Binding var isOn: Bool
-    var accent: Color = Color(red: 0.25, green: 0.78, blue: 1.0)
+    var accent: Color = Theme.primaryBtnBg
 
     var body: some View {
         Button {
@@ -269,16 +295,16 @@ struct RoundCheckbox: View {
         } label: {
             ZStack {
                 Circle()
-                    .fill(isOn ? accent : Color.white.opacity(0.09))
+                    .fill(isOn ? Theme.primaryBtnBg : Color.white.opacity(0.06))
                     .frame(width: 20, height: 20)
                     .overlay(
                         Circle()
-                            .strokeBorder(isOn ? accent : Color.white.opacity(0.32), lineWidth: 1.3)
+                            .strokeBorder(isOn ? Theme.skyBlue.opacity(0.55) : Color.white.opacity(0.18), lineWidth: 1.2)
                     )
                 if isOn {
                     Image(systemName: "checkmark")
                         .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.primaryBtnFg)
                 }
             }
             .contentShape(Circle())
@@ -297,7 +323,7 @@ struct RevealInFinderButton: View {
         } label: {
             Image(systemName: "magnifyingglass.circle.fill")
                 .font(.system(size: 15))
-                .foregroundStyle(Color.white.opacity(0.48))
+                .foregroundStyle(Theme.subtleText)
         }
         .buttonStyle(.plain)
         .help("Finder'da Göster")

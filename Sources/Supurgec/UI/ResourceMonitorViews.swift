@@ -13,12 +13,10 @@ private struct MonitorTopBar: View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 10) {
-                    Image(systemName: current.icon)
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundStyle(current.primaryAccent)
+                    SemanticIconBadge(symbol: current.icon, tint: current.semanticTint, boxSize: 34, iconSize: 17, cornerRadius: 9)
                     Text("\(current.title) Merkezi")
                         .font(.system(size: 26, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.primaryText)
                 }
                 Text(current.subtitle)
                     .font(.system(size: 13))
@@ -37,21 +35,19 @@ private struct MonitorTopBar: View {
                         HStack(spacing: 5) {
                             Image(systemName: tab.icon)
                                 .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(active ? Theme.skyBlue : tab.semanticTint)
                             Text(tab.shortTitle)
-                                .font(.system(size: 12, weight: active ? .bold : .medium, design: .rounded))
+                                .font(.system(size: 12, weight: active ? .semibold : .medium, design: .rounded))
+                                .foregroundStyle(active ? Color.white : Theme.subtleText)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
-                        .foregroundStyle(active ? .white : Theme.subtleText)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)
                         .background(
                             Capsule()
-                                .fill(
-                                    active
-                                        ? LinearGradient(colors: tab.accentColors, startPoint: .leading, endPoint: .trailing)
-                                        : LinearGradient(colors: [.clear, .clear], startPoint: .leading, endPoint: .trailing)
-                                )
+                                .fill(active ? Theme.selectedFill : Color.clear)
+                                .overlay(Capsule().strokeBorder(active ? Theme.selectedStroke : Color.clear, lineWidth: 1))
                         )
                     }
                     .buttonStyle(.plain)
@@ -61,8 +57,8 @@ private struct MonitorTopBar: View {
             .fixedSize(horizontal: true, vertical: false)
             .background(
                 Capsule()
-                    .fill(Color.white.opacity(0.07))
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.11), lineWidth: 1))
+                    .fill(Theme.cardSolid)
+                    .overlay(Capsule().strokeBorder(Theme.cardRimGradient, lineWidth: 1))
             )
         }
     }
@@ -79,15 +75,15 @@ private struct MetricExplainCard: View {
             HStack(spacing: 6) {
                 Circle()
                     .fill(color)
-                    .frame(width: 8, height: 8)
+                    .frame(width: 6, height: 6)
                 Text(title)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.88))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.subtleText)
                     .lineLimit(1)
             }
             Text(value)
                 .font(.system(size: 17, weight: .bold, design: .rounded))
-                .foregroundStyle(color)
+                .foregroundStyle(Theme.primaryText)
                 .monospacedDigit()
                 .lineLimit(1)
             Text(detail)
@@ -100,8 +96,8 @@ private struct MetricExplainCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.white.opacity(0.05))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                .fill(Color.white.opacity(0.025))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardStroke, lineWidth: 1))
         )
     }
 }
@@ -204,15 +200,18 @@ struct MemoryMonitorDetailView: View {
                                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                                     Text("\(monitor.memoryUsed.formattedMemory) / \(monitor.memoryTotal.formattedMemory)")
                                         .font(.system(size: 26, weight: .heavy, design: .rounded))
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(Theme.primaryText)
                                         .monospacedDigit()
 
-                                    Text(String(format: "%%%.0f Kullanımda", monitor.memoryRatio * 100))
-                                        .font(.system(size: 12, weight: .bold, design: .rounded))
-                                        .foregroundStyle(pressureInfo.color)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 4)
-                                        .background(Capsule().fill(pressureInfo.color.opacity(0.16)))
+                                    HStack(spacing: 5) {
+                                        Circle().fill(pressureInfo.color).frame(width: 6, height: 6)
+                                        Text(String(format: "%%%.0f Kullanımda", monitor.memoryRatio * 100))
+                                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                                            .foregroundStyle(Theme.subtleText)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(Color.white.opacity(0.05)))
                                 }
 
                                 Text("\(pressureInfo.label) — \(pressureInfo.summary)")
@@ -234,20 +233,11 @@ struct MemoryMonitorDetailView: View {
                                     }
                                     Text(freeingRAM ? "Temizleniyor…" : "RAM Boşalt")
                                 }
-                                .font(.system(size: 13, weight: .bold, design: .rounded))
-                                .foregroundStyle(.white)
+                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .foregroundStyle(Theme.primaryBtnFg)
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 10)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                        .fill(
-                                            LinearGradient(
-                                                colors: NavModule.memoryMonitor.accentColors,
-                                                startPoint: .leading,
-                                                endPoint: .trailing
-                                            )
-                                        )
-                                )
+                                .background(ProPrimaryFill(shape: RoundedRectangle(cornerRadius: 10, style: .continuous)))
                             }
                             .buttonStyle(.plain)
                             .disabled(freeingRAM)
@@ -259,7 +249,7 @@ struct MemoryMonitorDetailView: View {
                                     .foregroundStyle(Theme.successGreen)
                                 Text(msg)
                                     .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.9))
+                                    .foregroundStyle(Theme.primaryText)
                                 Spacer()
                             }
                             .padding(.horizontal, 12)
@@ -275,15 +265,15 @@ struct MemoryMonitorDetailView: View {
                             let wComp = max(0, geo.size.width * (monitor.memCompressed / tot))
                             let wCache = max(0, geo.size.width * (monitor.memCached / tot))
                             HStack(spacing: 2) {
-                                Rectangle().fill(Color.cyan).frame(width: wApp)
-                                Rectangle().fill(Color.purple).frame(width: wWired)
-                                Rectangle().fill(Color.orange).frame(width: wComp)
-                                Rectangle().fill(Theme.successGreen.opacity(0.75)).frame(width: wCache)
-                                Rectangle().fill(Color.white.opacity(0.08))
+                                Rectangle().fill(Theme.successGreen).frame(width: wApp)
+                                Rectangle().fill(Theme.skyBlue).frame(width: wWired)
+                                Rectangle().fill(Theme.warningAmber).frame(width: wComp)
+                                Rectangle().fill(Theme.successGreen.opacity(0.42)).frame(width: wCache)
+                                Rectangle().fill(Color.white.opacity(0.06))
                             }
                             .clipShape(Capsule())
                         }
-                        .frame(height: 14)
+                        .frame(height: 6)
 
                         // 6 Detaylı Bellek Kutusu
                         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
@@ -291,19 +281,19 @@ struct MemoryMonitorDetailView: View {
                                 title: "Uygulama Belleği",
                                 value: monitor.memApp.formattedMemory,
                                 detail: "Açık uygulama ve belgelerin aktif RAM kullanımı",
-                                color: .cyan
+                                color: Theme.successGreen
                             )
                             MetricExplainCard(
                                 title: "Bağlı (Wired) Bellek",
                                 value: monitor.memWired.formattedMemory,
                                 detail: "macOS çekirdeğinin kilitlediği kritik sistem belleği",
-                                color: .purple
+                                color: Theme.skyBlue
                             )
                             MetricExplainCard(
                                 title: "Sıkıştırılmış (Compressed)",
                                 value: monitor.memCompressed.formattedMemory,
                                 detail: "Yer açmak için sıkıştırılan pasif bellek sayfaları",
-                                color: .orange
+                                color: Theme.warningAmber
                             )
                             MetricExplainCard(
                                 title: "Önbellek + Hazır Alan",
@@ -317,13 +307,13 @@ struct MemoryMonitorDetailView: View {
                                     ? "\(monitor.swapUsed.formattedMemory) / \(monitor.swapTotal.formattedMemory)"
                                     : monitor.swapUsed.formattedMemory,
                                 detail: "RAM yetmediğinde SSD üzerinde açılan sanal bellek",
-                                color: monitor.swapUsed > 512 * 1024 * 1024 ? .pink : .white
+                                color: monitor.swapUsed > 512 * 1024 * 1024 ? Theme.warningAmber : Theme.skyBlue
                             )
                             MetricExplainCard(
                                 title: "Sayfa Giriş / Çıkış",
                                 value: "\(monitor.pageIns) / \(monitor.pageOuts)",
                                 detail: "Sayfa boyutu: \(monitor.pageSizeBytes / 1024) KB · Disk sayfalama sayacı",
-                                color: .white.opacity(0.88)
+                                color: Theme.subtleText
                             )
                         }
                     }
@@ -478,7 +468,7 @@ struct MemoryMonitorDetailView: View {
     private func groupedMemoryRow(_ g: DetailedProcessGroup) -> some View {
         let isExpanded = expandedGroups.contains(g.id)
         let share = monitor.memoryTotal > 0 ? Double(g.memoryBytes) / monitor.memoryTotal : 0
-        let barColor: Color = g.memoryBytes > 1_500_000_000 ? .pink : (g.memoryBytes > 600_000_000 ? .orange : .cyan)
+        let barColor: Color = g.memoryBytes > 1_500_000_000 ? Theme.warningAmber : Theme.successGreen
 
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -506,11 +496,11 @@ struct MemoryMonitorDetailView: View {
 
                         if g.processCount > 1 {
                             Text("\(g.processCount) süreç")
-                                .font(.system(size: 10, weight: .bold, design: .rounded))
-                                .foregroundStyle(.cyan)
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .foregroundStyle(Theme.subtleText)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
-                                .background(Capsule().fill(Color.cyan.opacity(0.16)))
+                                .background(Capsule().fill(Color.white.opacity(0.06)))
                         }
                         if g.isSystemDaemon {
                             Text("Sistem")
@@ -536,7 +526,7 @@ struct MemoryMonitorDetailView: View {
 
                 Text(String(format: "%%%.1f", g.cpuPercent))
                     .font(.system(size: 12, weight: .medium, design: .rounded))
-                    .foregroundStyle(g.cpuPercent > 20 ? .orange : Theme.subtleText)
+                    .foregroundStyle(g.cpuPercent > 20 ? Theme.warningAmber : Theme.subtleText)
                     .monospacedDigit()
                     .frame(width: 64, alignment: .trailing)
 
@@ -561,7 +551,7 @@ struct MemoryMonitorDetailView: View {
 
                 Text(g.memoryBytes.formattedMemory)
                     .font(.system(size: 13, weight: .bold, design: .rounded))
-                    .foregroundStyle(g.memoryBytes > 1_500_000_000 ? .pink : .white)
+                    .foregroundStyle(Theme.primaryText)
                     .monospacedDigit()
                     .frame(width: 96, alignment: .trailing)
 
@@ -583,11 +573,11 @@ struct MemoryMonitorDetailView: View {
                             inspector.terminateGroup(g)
                         } label: {
                             Text("Kapat")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.white)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Theme.primaryText)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
-                                .background(Capsule().fill(Color.red.opacity(0.55)))
+                                .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                         }
                         .buttonStyle(.plain)
                     }
@@ -624,7 +614,7 @@ struct MemoryMonitorDetailView: View {
                                 .monospacedDigit()
                             Text(sub.memoryBytes.formattedMemory)
                                 .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(Theme.primaryText)
                                 .monospacedDigit()
                                 .frame(width: 86, alignment: .trailing)
                         }
@@ -700,11 +690,11 @@ struct MemoryMonitorDetailView: View {
                         inspector.terminateSingle(p)
                     } label: {
                         Text("Kapat")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .foregroundStyle(.white)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Theme.primaryText)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 3.5)
-                            .background(Capsule().fill(Color.red.opacity(0.55)))
+                            .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                     }
                     .buttonStyle(.plain)
                 }
@@ -782,8 +772,8 @@ struct CPUMonitorDetailView: View {
 
     private var loadHealthNote: (label: String, color: Color) {
         let ratio = monitor.loadAverage.0 / Double(max(1, monitor.coreCount))
-        if ratio >= 1.15 { return ("Yoğun İşlem Kuyruğu", .pink) }
-        if ratio >= 0.65 { return ("Orta Düzey Yük", .orange) }
+        if ratio >= 1.15 { return ("Yoğun İşlem Kuyruğu", Theme.dangerRed) }
+        if ratio >= 0.65 { return ("Orta Düzey Yük", Theme.warningAmber) }
         return ("Akıcı · Rahat Kapasite", Theme.successGreen)
     }
 
@@ -838,15 +828,15 @@ struct CPUMonitorDetailView: View {
                                 HStack(spacing: 10) {
                                     Text(String(format: "%%%d Toplam Yük", monitor.cpuPercentInt))
                                         .font(.system(size: 26, weight: .heavy, design: .rounded))
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(Theme.primaryText)
                                         .monospacedDigit()
 
                                     Text("\(monitor.cpuBrand) · \(coreSummaryText)")
-                                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                        .foregroundStyle(.purple)
+                                        .font(.system(size: 12, weight: .medium, design: .rounded))
+                                        .foregroundStyle(Theme.subtleText)
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 4)
-                                        .background(Capsule().fill(Color.purple.opacity(0.18)))
+                                        .background(Capsule().fill(Color.white.opacity(0.05)))
                                 }
                                 Text("Açık kalma süresi: \(uptimeText) · Aktif süreç sayısı: \(inspector.totalProcessCount) · Durum: \(loadHealthNote.label)")
                                     .font(.system(size: 12))
@@ -855,7 +845,7 @@ struct CPUMonitorDetailView: View {
                             Spacer()
                         }
 
-                        SparklineGraph(values: monitor.cpuHistory, color: Color(red: 0.72, green: 0.42, blue: 1.0))
+                        SparklineGraph(values: monitor.cpuHistory, color: Theme.skyBlue)
                             .frame(height: 82)
                             .padding(.vertical, 2)
 
@@ -864,13 +854,13 @@ struct CPUMonitorDetailView: View {
                                 title: "Kullanıcı (% User)",
                                 value: String(format: "%%%.1f", monitor.cpuUser * 100),
                                 detail: "Uygulamalarınızın tükettiği işlemci payı",
-                                color: .cyan
+                                color: Theme.skyBlue
                             )
                             MetricExplainCard(
                                 title: "Sistem (% Kernel)",
                                 value: String(format: "%%%.1f", monitor.cpuSystem * 100),
                                 detail: "macOS çekirdeği ve donanım sürücüleri",
-                                color: .pink
+                                color: Theme.warningAmber
                             )
                             MetricExplainCard(
                                 title: "Boşta (% Idle)",
@@ -895,7 +885,7 @@ struct CPUMonitorDetailView: View {
                             HStack {
                                 Label("Çekirdek Bazlı Canlı Dağılım (\(monitor.coreLoads.count) Çekirdek)", systemImage: "square.grid.3x2.fill")
                                     .font(.system(size: 14, weight: .bold, design: .rounded))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Theme.primaryText)
                                 Spacer()
                                 Text("Her bir işlemci çekirdeğinin anlık gerçek kullanım yüzdesi")
                                     .font(.system(size: 11))
@@ -906,7 +896,7 @@ struct CPUMonitorDetailView: View {
                             LazyVGrid(columns: cols, spacing: 10) {
                                 ForEach(Array(monitor.coreLoads.enumerated()), id: \.offset) { idx, load in
                                     let pct = Int((load * 100).rounded())
-                                    let barTint: Color = load > 0.80 ? .pink : (load > 0.45 ? .orange : (load > 0.15 ? .cyan : Theme.successGreen))
+                                    let barTint: Color = load > 0.80 ? Theme.warningAmber : Theme.skyBlue
                                     VStack(alignment: .leading, spacing: 5) {
                                         HStack {
                                             Text("Çekirdek \(idx + 1)")
@@ -915,18 +905,18 @@ struct CPUMonitorDetailView: View {
                                             Spacer()
                                             Text("%\(pct)")
                                                 .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                                                .foregroundStyle(.white)
+                                                .foregroundStyle(Theme.primaryText)
                                                 .monospacedDigit()
                                         }
                                         GeometryReader { geo in
                                             ZStack(alignment: .leading) {
-                                                Capsule().fill(Color.white.opacity(0.09))
+                                                Capsule().fill(barTint.opacity(0.12))
                                                 Capsule()
                                                     .fill(barTint)
                                                     .frame(width: max(3, geo.size.width * min(1, load)))
                                             }
                                         }
-                                        .frame(height: 6)
+                                        .frame(height: 5)
                                     }
                                     .padding(9)
                                     .background(RoundedRectangle(cornerRadius: 9).fill(Color.white.opacity(0.045)))
@@ -1069,7 +1059,7 @@ struct CPUMonitorDetailView: View {
 
     private func groupedCPURow(_ g: DetailedProcessGroup) -> some View {
         let isExpanded = expandedGroups.contains(g.id)
-        let tint: Color = g.cpuPercent > 35 ? .pink : (g.cpuPercent > 12 ? .orange : .purple)
+        let tint: Color = g.cpuPercent > 35 ? Theme.warningAmber : Theme.skyBlue
 
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -1092,11 +1082,11 @@ struct CPUMonitorDetailView: View {
                             .lineLimit(1)
                         if g.processCount > 1 {
                             Text("\(g.processCount) süreç")
-                                .font(.system(size: 10, weight: .bold, design: .rounded))
-                                .foregroundStyle(.purple)
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .foregroundStyle(Theme.subtleText)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1.5)
-                                .background(Capsule().fill(Color.purple.opacity(0.18)))
+                                .background(Capsule().fill(Color.white.opacity(0.06)))
                             Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                                 .font(.system(size: 9.5, weight: .bold))
                                 .foregroundStyle(Theme.faintText)
@@ -1134,7 +1124,7 @@ struct CPUMonitorDetailView: View {
 
                     Text(String(format: "%%%.1f", g.cpuPercent))
                         .font(.system(size: 13, weight: .bold, design: .rounded))
-                        .foregroundStyle(g.cpuPercent > 35 ? .pink : .white)
+                        .foregroundStyle(g.cpuPercent > 35 ? Theme.warningAmber : Theme.primaryText)
                         .monospacedDigit()
                         .frame(width: 58, alignment: .trailing)
                 }
@@ -1154,11 +1144,11 @@ struct CPUMonitorDetailView: View {
                             inspector.terminateGroup(g)
                         } label: {
                             Text("Kapat")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.white)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Theme.primaryText)
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 4)
-                                .background(Capsule().fill(Color.red.opacity(0.55)))
+                                .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                         }
                         .buttonStyle(.plain)
                     }
@@ -1194,7 +1184,7 @@ struct CPUMonitorDetailView: View {
                                 .foregroundStyle(Theme.faintText)
                             Text(String(format: "%%%.1f", sub.cpuPercent))
                                 .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.purple)
+                                .foregroundStyle(Theme.primaryText)
                                 .monospacedDigit()
                                 .frame(width: 70, alignment: .trailing)
                         }
@@ -1244,7 +1234,7 @@ struct CPUMonitorDetailView: View {
                 .frame(width: 88, alignment: .trailing)
             Text(String(format: "%%%.1f", p.cpuPercent))
                 .font(.system(size: 13, weight: .bold, design: .rounded))
-                .foregroundStyle(p.cpuPercent > 25 ? .pink : .white)
+                .foregroundStyle(p.cpuPercent > 25 ? Theme.warningAmber : Theme.primaryText)
                 .monospacedDigit()
                 .frame(width: 140, alignment: .trailing)
             HStack(spacing: 6) {
@@ -1256,11 +1246,11 @@ struct CPUMonitorDetailView: View {
                 } else {
                     Button { inspector.terminateSingle(p) } label: {
                         Text("Kapat")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .foregroundStyle(.white)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(Theme.primaryText)
                             .padding(.horizontal, 9)
                             .padding(.vertical, 3.5)
-                            .background(Capsule().fill(Color.red.opacity(0.55)))
+                            .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                     }
                     .buttonStyle(.plain)
                 }
@@ -1289,7 +1279,7 @@ struct DiskMonitorDetailView: View {
     @ViewState private var selectedTab: Tab = .categories
     @ViewState private var emptyingTrash = false
 
-    private let palette: [Color] = [.cyan, .purple, .pink, .orange, Theme.successGreen, .blue]
+    private let palette: [Color] = [Theme.skyBlue, Theme.successGreen, Theme.warningAmber, Theme.dangerRed]
 
     private var trashText: String {
         switch inspector.trashState {
@@ -1316,14 +1306,14 @@ struct DiskMonitorDetailView: View {
                                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                                     Text("\(freeImportant.formattedBytes) Kullanılabilir")
                                         .font(.system(size: 26, weight: .heavy, design: .rounded))
-                                        .foregroundStyle(.white)
+                                        .foregroundStyle(Theme.primaryText)
 
                                     Text("\(monitor.volumeName) · \(monitor.fileSystemFormat)")
-                                        .font(.system(size: 12, weight: .bold, design: .rounded))
-                                        .foregroundStyle(.cyan)
+                                        .font(.system(size: 12, weight: .medium, design: .rounded))
+                                        .foregroundStyle(Theme.subtleText)
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 4)
-                                        .background(Capsule().fill(Color.cyan.opacity(0.16)))
+                                        .background(Capsule().fill(Color.white.opacity(0.05)))
                                 }
                                 Text("APFS diskinizde macOS \(monitor.diskPurgeable.formattedBytes) alanı 'Temizlenebilir Önbellek' olarak tutuyor; büyük bir dosya kaydettiğinizde otomatik boşaltılır.")
                                     .font(.system(size: 12))
@@ -1343,10 +1333,10 @@ struct DiskMonitorDetailView: View {
                                         Text(inspector.scanningDisk ? "Analiz Ediliyor…" : "Yeniden Analiz Et")
                                     }
                                     .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Theme.primaryText)
                                     .padding(.horizontal, 13)
                                     .padding(.vertical, 9)
-                                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(0.10)))
+                                    .background(RoundedRectangle(cornerRadius: 10).fill(Theme.neutralBtnFill).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(inspector.scanningDisk)
@@ -1358,14 +1348,11 @@ struct DiskMonitorDetailView: View {
                                         Image(systemName: "trash.circle.fill")
                                         Text("Sistem Çöpü Aç")
                                     }
-                                    .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                                    .foregroundStyle(.white)
+                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(Theme.primaryBtnFg)
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 9)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .fill(LinearGradient(colors: NavModule.systemJunk.accentColors, startPoint: .leading, endPoint: .trailing))
-                                    )
+                                    .background(ProPrimaryFill(shape: RoundedRectangle(cornerRadius: 10, style: .continuous)))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1378,36 +1365,36 @@ struct DiskMonitorDetailView: View {
                             let wPurg = max(0, geo.size.width * (monitor.diskPurgeable / tot))
                             HStack(spacing: 2) {
                                 Rectangle()
-                                    .fill(LinearGradient(colors: [.cyan, .purple], startPoint: .leading, endPoint: .trailing))
+                                    .fill(Theme.skyBlue)
                                     .frame(width: wUsed)
                                 Rectangle()
-                                    .fill(Color.orange.opacity(0.75))
+                                    .fill(Theme.skyBlue.opacity(0.38))
                                     .frame(width: wPurg)
                                 Rectangle()
-                                    .fill(Color.white.opacity(0.08))
+                                    .fill(Color.white.opacity(0.06))
                             }
                             .clipShape(Capsule())
                         }
-                        .frame(height: 14)
+                        .frame(height: 6)
 
                         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                             MetricExplainCard(
                                 title: "Toplam SSD Kapasitesi",
                                 value: monitor.diskTotal.formattedBytes,
                                 detail: "Birim: \(monitor.volumeName) (\(monitor.fileSystemFormat))",
-                                color: .white
+                                color: Theme.skyBlue
                             )
                             MetricExplainCard(
                                 title: "Net Kullanılan Alan",
                                 value: monitor.diskUsed.formattedBytes,
                                 detail: String(format: "Toplam diskin %%%.1f kadarı dolu", monitor.diskRatio * 100),
-                                color: .cyan
+                                color: Theme.skyBlue
                             )
                             MetricExplainCard(
                                 title: "Temizlenebilir Sistem Alanı",
                                 value: monitor.diskPurgeable.formattedBytes,
                                 detail: "macOS'un gerektiğinde kendiliğinden sildiği geçici alan",
-                                color: .orange
+                                color: Theme.warningAmber
                             )
                             MetricExplainCard(
                                 title: "Anında Saf Boş Alan",
@@ -1419,13 +1406,13 @@ struct DiskMonitorDetailView: View {
                                 title: "Çöp Kutusu",
                                 value: trashText,
                                 detail: "Silinmeyi bekleyen dosyalar",
-                                color: .pink
+                                color: Theme.dangerRed
                             )
                             MetricExplainCard(
                                 title: "Yerel APFS Snapshot",
                                 value: "\(inspector.localSnapshotCount) adet",
                                 detail: "Time Machine yerel geri dönüş noktaları",
-                                color: .purple
+                                color: Theme.skyBlue
                             )
                         }
                     }
@@ -1460,11 +1447,11 @@ struct DiskMonitorDetailView: View {
                                         else { Image(systemName: "trash.slash.fill") }
                                         Text("Çöpü Boşalt")
                                     }
-                                    .font(.system(size: 11.5, weight: .bold))
-                                    .foregroundStyle(.white)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(Theme.primaryText)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
-                                    .background(Capsule().fill(Color.pink.opacity(0.55)))
+                                    .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -1513,20 +1500,13 @@ struct DiskMonitorDetailView: View {
             ForEach(inspector.diskCategories) { cat in
                 let tint = palette[cat.colorIndex % palette.count]
                 HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(tint.opacity(0.18))
-                            .frame(width: 36, height: 36)
-                        Image(systemName: cat.icon)
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(tint)
-                    }
+                    SemanticIconBadge(symbol: cat.icon, tint: tint, boxSize: 30, iconSize: 14, cornerRadius: 7.5)
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
                             Text(cat.title)
                                 .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(Theme.primaryText)
                             Text("\(cat.itemCount) öğe")
                                 .font(.system(size: 10.5, weight: .medium))
                                 .foregroundStyle(Theme.faintText)
@@ -1537,13 +1517,13 @@ struct DiskMonitorDetailView: View {
 
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.08))
+                                Capsule().fill(tint.opacity(0.12))
                                 Capsule()
                                     .fill(tint)
                                     .frame(width: max(5, geo.size.width * (Double(cat.bytes) / Double(maxCat))))
                             }
                         }
-                        .frame(height: 5)
+                        .frame(height: 3.5)
                     }
 
                     Spacer(minLength: 12)
@@ -1553,18 +1533,18 @@ struct DiskMonitorDetailView: View {
                             onNavigate(mod == "uninstaller" ? .uninstaller : .systemJunk)
                         } label: {
                             Text(mod == "uninstaller" ? "Kaldırıcı'da Aç" : "Temizle")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(tint)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Theme.primaryText)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
-                                .background(Capsule().fill(tint.opacity(0.16)))
+                                .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                         }
                         .buttonStyle(.plain)
                     }
 
                     Text(cat.bytes.formattedBytes)
                         .font(.system(size: 14, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.primaryText)
                         .monospacedDigit()
                         .frame(width: 96, alignment: .trailing)
 
@@ -1604,7 +1584,7 @@ struct DiskMonitorDetailView: View {
                             HStack(spacing: 8) {
                                 Text(item.locationLabel)
                                     .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(.cyan)
+                                    .foregroundStyle(Theme.subtleText)
                                 Text(item.url.deletingLastPathComponent().path.replacingOccurrences(of: FileUtils.home.path, with: "~"))
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(Theme.faintText)
@@ -1617,17 +1597,17 @@ struct DiskMonitorDetailView: View {
 
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
-                                Capsule().fill(Color.white.opacity(0.08))
+                                Capsule().fill(Theme.skyBlue.opacity(0.12))
                                 Capsule()
-                                    .fill(Color.cyan)
+                                    .fill(Theme.skyBlue)
                                     .frame(width: max(4, geo.size.width * (Double(item.bytes) / Double(topBytes))))
                             }
                         }
-                        .frame(width: 90, height: 6)
+                        .frame(width: 90, height: 3.5)
 
                         Text(item.bytes.formattedBytes)
                             .font(.system(size: 13, weight: .bold, design: .rounded))
-                            .foregroundStyle(item.bytes > 1_000_000_000 ? .orange : .white)
+                            .foregroundStyle(Theme.primaryText)
                             .monospacedDigit()
                             .frame(width: 92, alignment: .trailing)
 
@@ -1726,25 +1706,25 @@ struct NetworkMonitorDetailView: View {
                                             .foregroundStyle(Theme.successGreen)
                                         Text(formatNetworkRate(monitor.netIn))
                                             .font(.system(size: 23, weight: .heavy, design: .rounded))
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(Theme.primaryText)
                                             .monospacedDigit()
                                     }
                                     HStack(spacing: 6) {
                                         Image(systemName: "arrow.up.circle.fill")
-                                            .foregroundStyle(.orange)
+                                            .foregroundStyle(Theme.skyBlue)
                                         Text(formatNetworkRate(monitor.netOut))
                                             .font(.system(size: 23, weight: .heavy, design: .rounded))
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(Theme.primaryText)
                                             .monospacedDigit()
                                     }
 
                                     if monitor.vpnTunnelActive || !conn.activeVPNInterfaces.isEmpty {
                                         Text("VPN Tüneli Aktif")
-                                            .font(.system(size: 11, weight: .bold))
-                                            .foregroundStyle(.cyan)
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(Theme.subtleText)
                                             .padding(.horizontal, 9)
                                             .padding(.vertical, 3.5)
-                                            .background(Capsule().fill(Color.cyan.opacity(0.18)))
+                                            .background(Capsule().fill(Color.white.opacity(0.06)))
                                     }
                                 }
 
@@ -1779,15 +1759,15 @@ struct NetworkMonitorDetailView: View {
                                 .foregroundStyle(Theme.successGreen)
                         }
 
-                        // Çift Katmanlı İndirme (Yeşil) + Yükleme (Turuncu) Dalga Grafiği
+                        // Çift Katmanlı İndirme (Yeşil) + Yükleme (Gök Mavisi) Dalga Grafiği
                         ZStack(alignment: .topTrailing) {
                             SparklineGraph(values: normDown, color: Theme.successGreen)
-                            SparklineGraph(values: normUp, color: .orange)
+                            SparklineGraph(values: normUp, color: Theme.skyBlue)
                             HStack(spacing: 12) {
                                 Label("İndirme", systemImage: "circle.fill")
                                     .foregroundStyle(Theme.successGreen)
                                 Label("Yükleme", systemImage: "circle.fill")
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(Theme.skyBlue)
                             }
                             .font(.system(size: 10.5, weight: .semibold))
                             .padding(.horizontal, 8)
@@ -1803,13 +1783,13 @@ struct NetworkMonitorDetailView: View {
                                 detail: conn.gatewayPingMs != nil
                                     ? String(format: "Yerel modem gecikmesi: %.1f ms", conn.gatewayPingMs!)
                                     : "Varsayılan yönlendirici adresi",
-                                color: .cyan
+                                color: Theme.skyBlue
                             )
                             MetricExplainCard(
                                 title: "Aktif DNS Sunucuları",
                                 value: conn.dnsServers.isEmpty ? "Otomatik" : conn.dnsServers.prefix(2).joined(separator: ", "),
                                 detail: conn.dnsServers.count > 2 ? "Toplam \(conn.dnsServers.count) DNS tanımlı" : "Alan adı çözümleme sunucuları",
-                                color: .purple
+                                color: Theme.skyBlue
                             )
                             MetricExplainCard(
                                 title: "Oturum Toplam İndirilen",
@@ -1821,19 +1801,19 @@ struct NetworkMonitorDetailView: View {
                                 title: "Oturum Toplam Yüklenen",
                                 value: Int64(monitor.totalNetOut).formattedBytes,
                                 detail: "Açılıştan bu yana gönderilen toplam veri",
-                                color: .orange
+                                color: Theme.skyBlue
                             )
                             MetricExplainCard(
                                 title: "Donanım (MAC) / Arayüz",
                                 value: monitor.activeInterface,
                                 detail: "MAC: \(conn.hardwareMAC)",
-                                color: .white
+                                color: Theme.skyBlue
                             )
                             MetricExplainCard(
                                 title: "VPN / Tünel Arayüzü",
                                 value: conn.activeVPNInterfaces.isEmpty ? "Yok (Doğrudan)" : conn.activeVPNInterfaces.joined(separator: ", "),
                                 detail: conn.activeVPNInterfaces.isEmpty ? "Şifreli tünel arayüzü algılanmadı" : "Aktif sanal ağ tüneli",
-                                color: conn.activeVPNInterfaces.isEmpty ? Theme.subtleText : .cyan
+                                color: Theme.subtleText
                             )
                         }
                     }
@@ -1850,7 +1830,7 @@ struct NetworkMonitorDetailView: View {
                             if monitor.speedTesting {
                                 Text(monitor.speedTestStatus)
                                     .font(.system(size: 12))
-                                    .foregroundStyle(.cyan)
+                                    .foregroundStyle(Theme.subtleText)
                             } else if let res = monitor.lastSpeedTest {
                                 Text(
                                     String(
@@ -1865,7 +1845,7 @@ struct NetworkMonitorDetailView: View {
                                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                                 .foregroundStyle(Theme.successGreen)
                             } else if let err = monitor.speedTestError {
-                                Text(err).font(.system(size: 12)).foregroundStyle(.orange)
+                                Text(err).font(.system(size: 12)).foregroundStyle(Theme.warningAmber)
                             } else {
                                 Text("Apple CDN üzerinden gerçek indirme/yükleme kapasitenizi ve yük altındaki oyun/görüntülü görüşme gecikmesini (RPM) ölçer.")
                                     .font(.system(size: 12))
@@ -1883,14 +1863,11 @@ struct NetworkMonitorDetailView: View {
                                 else { Image(systemName: "play.fill") }
                                 Text(monitor.speedTesting ? "Ölçülüyor…" : (monitor.lastSpeedTest == nil ? "Hız Testi Başlat" : "Yeniden Ölç"))
                             }
-                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Theme.primaryBtnFg)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 9)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(LinearGradient(colors: NavModule.networkMonitor.accentColors, startPoint: .leading, endPoint: .trailing))
-                            )
+                            .background(ProPrimaryFill(shape: RoundedRectangle(cornerRadius: 10, style: .continuous)))
                         }
                         .buttonStyle(.plain)
                         .disabled(monitor.speedTesting)
@@ -2029,14 +2006,10 @@ struct NetworkMonitorDetailView: View {
                     .resizable()
                     .frame(width: 26, height: 26)
             } else {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 7)
-                        .fill(Color.white.opacity(0.08))
-                        .frame(width: 26, height: 26)
-                    Image(systemName: app.isSystemService ? "network" : "globe")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.cyan)
-                }
+                Image(systemName: app.isSystemService ? "network" : "globe")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.iconSecondary)
+                    .frame(width: 26, height: 26)
             }
 
             VStack(alignment: .leading, spacing: 1) {
@@ -2066,7 +2039,7 @@ struct NetworkMonitorDetailView: View {
 
             Text(app.uploadBps >= 1 ? "↑ " + formatNetworkRate(app.uploadBps) : "—")
                 .font(.system(size: 12.5, weight: app.uploadBps >= 1024 ? .bold : .medium, design: .rounded))
-                .foregroundStyle(app.uploadBps >= 1 ? .orange : Theme.faintText)
+                .foregroundStyle(app.uploadBps >= 1 ? Theme.primaryText : Theme.faintText)
                 .monospacedDigit()
                 .frame(width: 126, alignment: .trailing)
 

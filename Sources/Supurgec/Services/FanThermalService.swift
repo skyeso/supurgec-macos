@@ -82,11 +82,11 @@ enum ThermalSensorCategory: String, CaseIterable, Identifiable, Sendable {
 
     var tint: Color {
         switch self {
-        case .cpu: return Color(red: 0.98, green: 0.45, blue: 0.32)
-        case .gpu: return Color(red: 0.68, green: 0.40, blue: 1.00)
-        case .memory: return Color(red: 0.20, green: 0.86, blue: 0.68)
-        case .storage: return Color(red: 0.24, green: 0.76, blue: 1.00)
-        case .battery: return Color(red: 0.98, green: 0.78, blue: 0.24)
+        case .cpu: return Theme.iconSecondary
+        case .gpu: return Theme.iconSecondary
+        case .memory: return Theme.iconSecondary
+        case .storage: return Theme.iconSecondary
+        case .battery: return Theme.iconSecondary
         }
     }
 }
@@ -106,9 +106,9 @@ struct ThermalSensorReading: Identifiable, Sendable {
     }
 
     var statusColor: Color {
-        if celsius >= 90 { return .red }
-        if celsius >= 75 { return .orange }
-        if celsius >= 58 { return .yellow }
+        if celsius >= 90 { return Theme.dangerRed }
+        if celsius >= 75 { return Theme.warningAmber }
+        if celsius >= 58 { return Theme.subtleText }
         return Theme.successGreen
     }
 }
@@ -172,6 +172,73 @@ enum FanControlPreset: String, CaseIterable, Identifiable {
         case .balanced: return "wind"
         case .turbo: return "hurricane"
         case .custom: return "slider.horizontal.3"
+        }
+    }
+}
+
+// MARK: - Ortak Fan Profili Durum Yönetimi (Tek Doğruluk Kaynağı)
+
+@MainActor
+final class FanThermalService: ObservableObject {
+    static let shared = FanThermalService()
+
+    @Published private(set) var activeProfile: FanControlPreset = .auto
+    @Published private(set) var isManualMode: Bool = false
+    @Published private(set) var manualTargetRPMs: [Int: Double] = [:]
+
+    private init() {}
+
+    func selectProfile(_ profile: FanControlPreset, fans: [FanReading] = []) {
+        activeProfile = profile
+        isManualMode = (profile != .auto)
+        switch profile {
+        case .auto:
+            manualTargetRPMs.removeAll()
+        case .silent:
+            for f in fans { manualTargetRPMs[f.id] = f.minRPM }
+        case .balanced:
+            for f in fans {
+                manualTargetRPMs[f.id] = ((f.minRPM + (f.maxRPM - f.minRPM) * 0.50) / 50.0).rounded() * 50.0
+            }
+        case .turbo:
+            for f in fans { manualTargetRPMs[f.id] = f.maxRPM }
+        case .custom:
+            break
+        }
+    }
+
+    func selectCustomRPM(fanIndex: Int, rpm: Double, fans: [FanReading] = []) {
+        let target = rpm.rounded()
+        manualTargetRPMs[fanIndex] = target
+        if let f = fans.first(where: { $0.id == fanIndex }) {
+            let span = max(1, f.maxRPM - f.minRPM)
+            let ratio = (target - f.minRPM) / span
+            if ratio <= 0.03 { activeProfile = .silent }
+            else if ratio >= 0.97 { activeProfile = .turbo }
+            else if abs(ratio - 0.50) <= 0.04 { activeProfile = .balanced }
+            else { activeProfile = .custom }
+        } else {
+            activeProfile = .custom
+        }
+        isManualMode = true
+    }
+
+    func effectiveTargetRPM(for fan: FanReading) -> Double {
+        guard isManualMode else { return fan.targetRPM }
+        if let manual = manualTargetRPMs[fan.id] {
+            return min(max(manual, fan.minRPM), fan.maxRPM)
+        }
+        switch activeProfile {
+        case .auto:
+            return fan.targetRPM
+        case .silent:
+            return fan.minRPM
+        case .balanced:
+            return ((fan.minRPM + (fan.maxRPM - fan.minRPM) * 0.50) / 50.0).rounded() * 50.0
+        case .turbo:
+            return fan.maxRPM
+        case .custom:
+            return fan.targetRPM
         }
     }
 }
