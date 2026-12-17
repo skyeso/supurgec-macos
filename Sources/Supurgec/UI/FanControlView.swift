@@ -8,6 +8,9 @@ struct FanControlView: View {
 
     @ViewState private var selectedCategory: ThermalSensorCategory? = nil
     @ViewState private var sliderRPMs: [Int: Double] = [:]
+    @ViewState private var isSyncingUI = false
+    @ViewState private var editingFanID: Int? = nil
+    @ViewState private var editedRPM: Double? = nil
     @ViewState private var searchText: String = ""
     @ViewState private var hoveredPreset: FanControlPreset? = nil
     @ViewState private var applyHoveredFanID: Int? = nil
@@ -59,7 +62,6 @@ struct FanControlView: View {
         .onAppear {
             monitor.readThermalAndFans()
             syncSlidersWithFans(force: fanService.isManualMode)
-            monitor.prepareFanControl()
         }
         .onChange(of: monitor.fans.count) { _, _ in
             syncSlidersWithFans(force: fanService.isManualMode)
@@ -72,6 +74,8 @@ struct FanControlView: View {
     }
 
     private func syncSlidersWithFans(force: Bool = false) {
+        isSyncingUI = true
+        defer { isSyncingUI = false }
         for f in monitor.fans {
             if force || sliderRPMs[f.id] == nil {
                 let initial = fanService.isManualMode
@@ -344,6 +348,7 @@ struct FanControlView: View {
         let selected = fanService.activeProfile == preset
         let hovered = hoveredPreset == preset
         return Button {
+            isSyncingUI = true
             for f in monitor.fans {
                 switch preset {
                 case .auto, .silent:
@@ -356,6 +361,7 @@ struct FanControlView: View {
                     break
                 }
             }
+            isSyncingUI = false
             monitor.applyFanPreset(preset)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
@@ -514,7 +520,9 @@ struct FanControlView: View {
         let effectiveTarget = fanService.effectiveTargetRPM(for: fan)
         let isCurrentTarget = fanService.isManualMode && abs(effectiveTarget - target) < 65
         return Button {
+            isSyncingUI = true
             sliderRPMs[fan.id] = target
+            isSyncingUI = false
             monitor.setCustomFanRPM(fanIndex: fan.id, rpm: target)
         } label: {
             Text(label)
@@ -543,15 +551,23 @@ struct FanControlView: View {
                     get: { min(max(sliderRPMs[fan.id] ?? fan.minRPM, fan.minRPM), fan.maxRPM) },
                     set: { newVal in
                         let clamped = min(max(newVal, fan.minRPM), fan.maxRPM)
+                        guard !isSyncingUI, editingFanID == fan.id,
+                              clamped.rounded() != (sliderRPMs[fan.id] ?? fan.minRPM).rounded() else { return }
+                        editedRPM = clamped
                         sliderRPMs[fan.id] = clamped
                         monitor.setCustomFanRPMDebounced(fanIndex: fan.id, rpm: clamped)
                     }
                 ),
                 in: fan.minRPM...max(fan.minRPM + 100, fan.maxRPM),
                 onEditingChanged: { editing in
-                    // Sürükleme bitince son değeri anında uygula (debounce'u ezer).
-                    if !editing {
-                        let target = min(max(sliderRPMs[fan.id] ?? fan.minRPM, fan.minRPM), fan.maxRPM)
+                    guard !isSyncingUI else { return }
+                    if editing {
+                        editingFanID = fan.id
+                        editedRPM = nil
+                    } else if editingFanID == fan.id {
+                        editingFanID = nil
+                        guard let target = editedRPM else { return }
+                        editedRPM = nil
                         monitor.setCustomFanRPM(fanIndex: fan.id, rpm: target)
                     }
                 }
