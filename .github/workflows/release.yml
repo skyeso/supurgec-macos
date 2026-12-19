@@ -2,11 +2,12 @@ name: Build & Release macOS App
 
 on:
   push:
-    branches:
-      - main
-    tags:
-      - 'v*'
+    tags: ["v*"]
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -14,7 +15,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build Süpürgeç.app & Release Archives
         run: |
@@ -23,7 +24,7 @@ jobs:
           ./package_release.sh
 
       - name: Upload Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Supurgec-macOS
           path: |
@@ -44,7 +45,7 @@ jobs:
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') && steps.check_release.outputs.has_assets != 'true'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             build/*.dmg
