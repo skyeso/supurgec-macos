@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import AppKit
 import SwiftUI
 import Darwin
@@ -17,17 +18,50 @@ struct NetworkSession {
     private(set) var sent: UInt64 = 0
 
     mutating func sample(_ current: [String: Counters], at now: TimeInterval) -> (down: Double, up: Double) {
+        if let previousTime, now <= previousTime { return (0, 0) }
         defer { previous = current; previousTime = now }
-        guard let then = previousTime, now > then else { return (0, 0) }
-        let startIn = received
-        let startOut = sent
+        guard let then = previousTime else { return (0, 0) }
+
+        var deltaIn: UInt64 = 0
+        var deltaOut: UInt64 = 0
         for (name, value) in current {
-            guard let old = previous[name], value.index == old.index,
-                  value.inB >= old.inB, value.outB >= old.outB else { continue }
-            received += min(UInt64.max - received, value.inB - old.inB)
-            sent += min(UInt64.max - sent, value.outB - old.outB)
+            guard let old = previous[name], value.index == old.index else { continue }
+            if value.inB >= old.inB { deltaIn += min(UInt64.max - deltaIn, value.inB - old.inB) }
+            if value.outB >= old.outB { deltaOut += min(UInt64.max - deltaOut, value.outB - old.outB) }
         }
-        return (Double(received - startIn) / (now - then), Double(sent - startOut) / (now - then))
+        received += min(UInt64.max - received, deltaIn)
+        sent += min(UInt64.max - sent, deltaOut)
+        let elapsed = now - then
+        return (Double(deltaIn) / elapsed, Double(deltaOut) / elapsed)
+    }
+}
+
+/// Hızlı sayaçlar ve ayrıntılı okumalar aynı zamanlayıcıyı paylaşır.
+struct MonitorCadence {
+    let interval: TimeInterval
+    let detailInterval: TimeInterval
+    private var elapsed: TimeInterval = 0
+
+    init(selection: MenuBarSettings.Selection, interactive: Bool, refreshInterval: TimeInterval) {
+        detailInterval = interactive ? refreshInterval : max(3, refreshInterval)
+        interval = selection.showCPU || selection.showRAM || selection.showNetwork ? 1 : detailInterval
+    }
+
+    mutating func detailsDue() -> Bool {
+        elapsed += interval
+        guard elapsed >= detailInterval else { return false }
+        elapsed = 0
+        return true
+    }
+
+    @MainActor
+    func start(_ tick: @escaping @MainActor @Sendable () -> Void) -> Timer {
+        let timer = Timer(fire: Date(timeIntervalSinceNow: interval), interval: interval, repeats: true) { _ in
+            MainActor.assumeIsolated { tick() }
+        }
+        timer.tolerance = 0.05
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
     }
 }
 
@@ -62,7 +96,7 @@ final class SystemMonitor: ObservableObject {
     static let shared = SystemMonitor()
 
     @Published var cpuPercentInt: Int = 0
-    @Published var menuBarTick: UInt64 = 0
+    let menuBarDidUpdate = PassthroughSubject<Void, Never>()
 
     @Published var cpu: Double = 0
     @Published var cpuUser: Double = 0
@@ -245,13 +279,17 @@ final class SystemMonitor: ObservableObject {
 
     private var activeTaskStack: [String] = []
     private var clearBannerTask: Task<Void, Never>?
+    private var latestCPU = (totalUsed: 0.0, user: 0.0, system: 0.0, idle: 1.0)
     private var prevTicks: (user: UInt32, system: UInt32, idle: UInt32, nice: UInt32)?
     private var prevCoreTicks: [(user: UInt32, system: UInt32, idle: UInt32, nice: UInt32)] = []
     private var networkSession = NetworkSession()
     private var netDynamicStore: SCDynamicStore?
+    private var primaryInterface: String?
+    private var interfaceAddresses: [String: String] = [:]
     private var pendingNetworkChange: Task<Void, Never>?
     private var prevSelfUsage: (cpuSec: Double, diskIO: UInt64, at: Date)?
     private var timer: Timer?
+    private var cadence: MonitorCadence?
     private static let thermalSampleQueue = DispatchQueue(label: "com.eso.supurgec.thermal-sample", qos: .utility)
     private var activeConsumers = 0
     private var isSamplingThermal = false
@@ -340,73 +378,63 @@ final class SystemMonitor: ObservableObject {
     private func scheduleTimer() {
         let settings = MenuBarSettings.shared
         let detailed = activeConsumers > 0
-        guard !stopping, detailed || settings.showCPU || settings.needsBackgroundMemoryOrNet || needsFanMonitoring else {
+        guard !stopping, detailed || settings.selection.hasMetrics || needsFanMonitoring else {
             timer?.invalidate()
             timer = nil
+            cadence = nil
             return
         }
-        let base = settings.refreshInterval
-        let interval: TimeInterval = detailed ? base : max(base, 3.0)
-        let tolerance = detailed ? 0.25 : 1.0
-        if let timer, timer.isValid, timer.timeInterval == interval, timer.tolerance == tolerance { return }
+        let next = MonitorCadence(selection: settings.selection, interactive: detailed,
+                                  refreshInterval: settings.refreshInterval)
+        if cadence?.detailInterval != next.detailInterval || cadence?.interval != next.interval {
+            cadence = next
+        }
+        // Pencere açılıp kapanınca bir saniyelik örnekleme döngüsünü baştan başlatma.
+        if let timer, timer.isValid, timer.timeInterval == next.interval { return }
         timer?.invalidate()
-
-        let t = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.timer != nil else { return }
-                if self.activeConsumers > 0 {
-                    self.updateFull()
-                } else {
-                    self.updateBackgroundLightweight()
-                }
-            }
-        }
-        t.tolerance = tolerance
-        timer = t
+        timer = next.start { [weak self] in self?.timerFired() }
     }
 
-    func updateBackgroundLightweight() {
-        let settings = MenuBarSettings.shared
-        var changed = false
+    private func timerFired() {
+        guard !stopping, let detailsDue = cadence?.detailsDue() else { return }
+        if detailsDue && activeConsumers > 0 {
+            updateFull(fromTimer: true)
+            return
+        }
 
-        if settings.showCPU {
-            let sample = sampleCPUTicks()
-            let pct = Int((sample.totalUsed * 100).rounded())
-            if pct != cpuPercentInt {
-                cpuPercentInt = pct
-                changed = true
+        let selection = MenuBarSettings.shared.selection
+        if selection.showCPU { readCPU() }
+        if selection.showRAM { readMemory(detailed: false) }
+        if selection.showNetwork { readNetworkRates() }
+        if detailsDue {
+            if selection.showDisk { readDisk() }
+            if selection.showTemperature || needsFanMonitoring {
+                readThermalAndFans(notifyMenuBar: selection.showTemperature)
             }
         }
-        if settings.showRAM {
-            readMemory()
-            readSwap()
-            changed = true
-        }
-        if settings.showNetwork {
-            readNetwork()
-            changed = true
-        }
-        if settings.showDisk {
-            readDisk()
-            changed = true
-        }
-        if settings.showTemperature || needsFanMonitoring {
-            readThermalAndFans(notifyMenuBar: settings.showTemperature)
-        }
-        if changed {
-            menuBarTick &+= 1
-        }
+        if selection.hasMetrics { menuBarDidUpdate.send() }
     }
 
-    func updateFull() {
-        let sample = sampleCPUTicks()
-        cpu = sample.totalUsed
-        cpuUser = sample.user
-        cpuSystem = sample.system
-        cpuIdle = sample.idle
-        cpuPercentInt = Int((sample.totalUsed * 100).rounded())
+    private func readCPU() {
+        latestCPU = sampleCPUTicks()
+        let percent = Int((latestCPU.totalUsed * 100).rounded())
+        if cpuPercentInt != percent { cpuPercentInt = percent }
+    }
 
-        cpuHistory.append(sample.totalUsed)
+    func updateFull(fromTimer: Bool = false) {
+        // Pencere açılışı ve elle yenileme, iki zamanlayıcı örneği arasındaki farkı bölmesin.
+        let selection = MenuBarSettings.shared.selection
+        let sampleCounters = fromTimer || timer == nil
+        if sampleCounters || !selection.showCPU { readCPU() }
+        if !fromTimer { refreshNetworkInterfaces() }
+        if sampleCounters || !selection.showNetwork { readNetworkRates() }
+        readMemory()
+
+        cpu = latestCPU.totalUsed
+        cpuUser = latestCPU.user
+        cpuSystem = latestCPU.system
+        cpuIdle = latestCPU.idle
+        cpuHistory.append(cpu)
         if cpuHistory.count > 60 { cpuHistory.removeFirst() }
         samplePerCoreLoads()
 
@@ -415,11 +443,9 @@ final class SystemMonitor: ObservableObject {
             loadAverage = (avg[0], avg[1], avg[2])
         }
 
-        readMemory()
         readSwap()
         readDisk()
-        readNetwork()
-        readThermalAndFans()
+        readThermalAndFans(notifyMenuBar: selection.showTemperature)
         netInHistory.append(netIn)
         if netInHistory.count > 60 { netInHistory.removeFirst() }
         netOutHistory.append(netOut)
@@ -427,7 +453,7 @@ final class SystemMonitor: ObservableObject {
         peakNetIn = max(1024, netInHistory.max() ?? 1024)
         peakNetOut = max(1024, netOutHistory.max() ?? 1024)
         readSelfResources()
-        menuBarTick &+= 1
+        menuBarDidUpdate.send()
     }
 
     // MARK: - Sıcaklık ve Fan Okuma / Kontrol (Arka Plan Kuyruğunda — @MainActor Bloklamaz!)
@@ -453,7 +479,7 @@ final class SystemMonitor: ObservableObject {
                 continuation.resume(returning: ThermalHardwareReader.sample())
             }
         }
-        applyThermalSnapshot(snap, notifyMenuBar: MenuBarSettings.shared.showTemperature)
+        applyThermalSnapshot(snap, notifyMenuBar: MenuBarSettings.shared.selection.showTemperature)
     }
 
     private func applyThermalSnapshot(_ snap: ThermalHardwareReader.Snapshot, notifyMenuBar: Bool) {
@@ -482,7 +508,7 @@ final class SystemMonitor: ObservableObject {
         }
 
         if notifyMenuBar {
-            menuBarTick &+= 1
+            menuBarDidUpdate.send()
         }
 
         guard !stopping else { return }
@@ -863,7 +889,7 @@ final class SystemMonitor: ObservableObject {
                 host_statistics(DarwinHost.port, HOST_CPU_LOAD_INFO, $0, &count)
             }
         }
-        guard r == KERN_SUCCESS else { return (cpu, cpuUser, cpuSystem, cpuIdle) }
+        guard r == KERN_SUCCESS else { return latestCPU }
         let t = load.cpu_ticks
         let now = (user: UInt32(t.0), system: UInt32(t.1), idle: UInt32(t.2), nice: UInt32(t.3))
         defer { prevTicks = now }
@@ -928,7 +954,7 @@ final class SystemMonitor: ObservableObject {
         coreLoads = loads
     }
 
-    private func readMemory() {
+    private func readMemory(detailed: Bool = true) {
         var stats = vm_statistics64()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
         let r = withUnsafeMutablePointer(to: &stats) {
@@ -943,22 +969,23 @@ final class SystemMonitor: ObservableObject {
         // XNU internal_page_count zaten purgeable_count içerir; Etkinlik Monitörü App Memory = internal - purgeable
         let appPages = internalPages >= purgeablePages ? (internalPages - purgeablePages) : 0
 
-        let purgeable = Double(purgeablePages) * page
-        let external = Double(stats.external_page_count) * page
-        let freePages = stats.free_count - min(stats.free_count, stats.speculative_count)
-        let free = Double(freePages) * page
         let app = Double(appPages) * page
         let wired = Double(stats.wire_count) * page
         let compressed = Double(stats.compressor_page_count) * page
 
+        let used = max(0, app + wired + compressed)
+        if memoryUsed != used { memoryUsed = used }
+        guard detailed else { return }
+        let purgeable = Double(purgeablePages) * page
+        let external = Double(stats.external_page_count) * page
+        let freePages = stats.free_count - min(stats.free_count, stats.speculative_count)
         memApp = app
         memWired = wired
         memCompressed = compressed
         memCached = purgeable + external
-        memFree = free
+        memFree = Double(freePages) * page
         pageIns = stats.pageins
         pageOuts = stats.pageouts
-        memoryUsed = max(0, app + wired + compressed)
     }
 
     private func readSwap() {
@@ -1009,9 +1036,8 @@ final class SystemMonitor: ObservableObject {
         pendingNetworkChange = Task {
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             guard !stopping else { return }
-            readNetwork()
+            refreshNetworkInterfaces()
             networkRevision &+= 1
-            if MenuBarSettings.shared.showNetwork { menuBarTick &+= 1 }
         }
     }
 
@@ -1108,7 +1134,7 @@ final class SystemMonitor: ObservableObject {
         return result
     }
 
-    private func readNetwork() {
+    private func refreshNetworkInterfaces() {
         // 1. IP adreslerini ve aktif VPN tüneli durumunu getifaddrs ile tespit et (VPN baytları toplama katılmaz)
         var ipByInterface: [String: String] = [:]
         var tunnels = Set<String>()
@@ -1140,21 +1166,30 @@ final class SystemMonitor: ObservableObject {
             }
         }
         activeVPNInterfaces = tunnels.sorted()
-        let counters = Self.readPhysicalInterfaceCounters64() ?? [:]
-        let measured: [String: NetworkSession.Counters]
-        if let primary = queryPrimarySystemInterface(), let value = counters[primary] {
-            measured = [primary: value]
-        } else {
-            measured = counters.filter { ipByInterface[$0.key] != nil }
-        }
-        let chosen = measured.keys.min()
+        interfaceAddresses = ipByInterface
+        primaryInterface = queryPrimarySystemInterface()
+        let chosen = primaryInterface.flatMap { Self.isPhysicalNetworkInterface($0) ? $0 : nil }
+            ?? ipByInterface.keys.min()
         activeInterface = chosen ?? "—"
         localIP = chosen.flatMap { ipByInterface[$0] } ?? "—"
-        let rates = networkSession.sample(measured, at: ProcessInfo.processInfo.systemUptime)
-        netIn = rates.down
-        netOut = rates.up
-        totalNetIn = networkSession.received
-        totalNetOut = networkSession.sent
+    }
+
+    private func readNetworkRates() {
+        // Bildirim kaydı başarısızsa önbellekte eski bir arayüzle kalma.
+        if netDynamicStore == nil { refreshNetworkInterfaces() }
+        guard let counters = Self.readPhysicalInterfaceCounters64() else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let measured: [String: NetworkSession.Counters]
+        if let primary = primaryInterface, let value = counters[primary] {
+            measured = [primary: value]
+        } else {
+            measured = counters.filter { interfaceAddresses[$0.key] != nil }
+        }
+        let rates = networkSession.sample(measured, at: now)
+        if netIn != rates.down { netIn = rates.down }
+        if netOut != rates.up { netOut = rates.up }
+        if totalNetIn != networkSession.received { totalNetIn = networkSession.received }
+        if totalNetOut != networkSession.sent { totalNetOut = networkSession.sent }
     }
 
     nonisolated private static func readSysctlString(_ key: String) -> String? {

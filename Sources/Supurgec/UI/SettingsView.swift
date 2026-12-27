@@ -8,6 +8,8 @@ struct SettingsView: View {
     @ViewState private var helperInstalled = FileManager.default.fileExists(atPath: Shell.sudoersPath)
     @ViewState private var fullDiskAccess = TrashService.hasFullDiskAccess()
     @ViewState private var statusBanner: String?
+    @Environment(\.displayScale) private var displayScale
+    @ViewState private var previewImages = MenuBarImageCache()
 
     private let colors = NavModule.settings.accentColors
 
@@ -79,132 +81,126 @@ struct SettingsView: View {
                         Text("Canlı Önizleme:")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.faintText)
-                        HStack(spacing: 4) {
-                            if let sym = settings.iconChoice.symbolName {
-                                Image(systemName: sym)
-                                    .font(.system(size: 12, weight: .medium))
-                            }
-                            let metrics = settings.metrics(monitor: monitor, font: MenuBarSettings.metricFont)
-                            if !metrics.isEmpty {
-                                HStack(spacing: 6) {
-                                    ForEach(metrics.indices, id: \.self) { index in
-                                        Text(metrics[index].text)
-                                            .font(.system(size: 12, weight: .medium).monospacedDigit())
-                                            .frame(minWidth: metrics[index].minWidth, alignment: .leading)
-                                    }
-                                }
-                                .fixedSize()
-                            }
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(Color.black)
-                                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
-                        )
+                        Image(nsImage: previewImages.image(for: settings.content(monitor: monitor), dark: true, scale: displayScale))
+                            .renderingMode(.original)
+                            .fixedSize()
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(Color.black)
+                                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.white.opacity(0.22), lineWidth: 1))
+                            )
                     }
                 }
 
                 Divider().overlay(Color.white.opacity(0.09))
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Menü Çubuğu İkonu (İstediğinizi seçin veya ikonu tamamen kaldırın)")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.9))
+                Picker("Düzen", selection: $settings.customLayout) {
+                    Text("Üç sütun").tag(false)
+                    Text("Özel").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 260)
 
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 8)], spacing: 8) {
-                        ForEach(MenuBarIconChoice.allCases) { choice in
-                            let selected = settings.iconChoice == choice
-                            Button {
-                                settings.iconChoice = choice
-                            } label: {
+                if settings.customLayout {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Menü Çubuğu İkonu (İstediğinizi seçin veya ikonu tamamen kaldırın)")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 8)], spacing: 8) {
+                            ForEach(MenuBarIconChoice.allCases) { choice in
+                                let selected = settings.iconChoice == choice
+                                Button {
+                                    settings.iconChoice = choice
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        if let sym = choice.symbolName {
+                                            Image(systemName: sym)
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(selected ? colors[0] : .white.opacity(0.75))
+                                                .frame(width: 18)
+                                        } else {
+                                            Image(systemName: "nosign")
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(selected ? colors[0] : Theme.faintText)
+                                                .frame(width: 18)
+                                        }
+                                        Text(choice.title)
+                                            .font(.system(size: 12, weight: selected ? .bold : .medium))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 8)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .fill(selected ? Theme.selectedFill : Color.white.opacity(0.025))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 9)
+                                                    .strokeBorder(selected ? Theme.selectedStroke : Theme.cardStroke, lineWidth: 1)
+                                            )
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    Divider().overlay(Color.white.opacity(0.09))
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Üst Barda Gösterilecek Veriler")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+
+                        HStack(spacing: 12) {
+                            toggleTile(title: "İşlemci (CPU)", subtitle: "Anlık % yük", icon: "cpu", isOn: $settings.showCPU)
+                            toggleTile(title: "Sıcaklık (°C)", subtitle: "Anlık CPU °C", icon: "thermometer.high", isOn: $settings.showTemperature)
+                            toggleTile(title: "Bellek (RAM)", subtitle: "% veya GB gösterimi", icon: "memorychip", isOn: $settings.showRAM)
+                            toggleTile(title: "Ağ Hızı", subtitle: "Yükleme / indirme", icon: "network", isOn: $settings.showNetwork)
+                            toggleTile(title: "Boş Disk", subtitle: "Kalan GB", icon: "internaldrive", isOn: $settings.showDisk)
+                        }
+
+                        HStack(spacing: 20) {
+                            if settings.showRAM {
                                 HStack(spacing: 8) {
-                                    if let sym = choice.symbolName {
-                                        Image(systemName: sym)
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(selected ? colors[0] : .white.opacity(0.75))
-                                            .frame(width: 18)
-                                    } else {
-                                        Image(systemName: "nosign")
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(selected ? colors[0] : Theme.faintText)
-                                            .frame(width: 18)
+                                    Text("RAM Biçimi:")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(Theme.subtleText)
+                                    Picker("", selection: $settings.ramFormat) {
+                                        ForEach(RAMDisplayFormat.allCases) { fmt in
+                                            Text(fmt.title).tag(fmt)
+                                        }
                                     }
-                                    Text(choice.title)
-                                        .font(.system(size: 12, weight: selected ? .bold : .medium))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 0)
+                                    .pickerStyle(.segmented)
+                                    .frame(width: 240)
                                 }
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 8)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        .fill(selected ? Theme.selectedFill : Color.white.opacity(0.025))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 9)
-                                                .strokeBorder(selected ? Theme.selectedStroke : Theme.cardStroke, lineWidth: 1)
-                                        )
-                                )
                             }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
 
-                Divider().overlay(Color.white.opacity(0.09))
-
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Üst Barda Gösterilecek Veriler")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.9))
-
-                    HStack(spacing: 12) {
-                        toggleTile(title: "İşlemci (CPU)", subtitle: "Anlık % yük", icon: "cpu", isOn: $settings.showCPU)
-                        toggleTile(title: "Sıcaklık (°C)", subtitle: "Anlık CPU °C", icon: "thermometer.high", isOn: $settings.showTemperature)
-                        toggleTile(title: "Bellek (RAM)", subtitle: "% veya GB gösterimi", icon: "memorychip", isOn: $settings.showRAM)
-                        toggleTile(title: "Ağ Hızı", subtitle: "Anlık indirme", icon: "network", isOn: $settings.showNetwork)
-                        toggleTile(title: "Boş Disk", subtitle: "Kalan GB", icon: "internaldrive", isOn: $settings.showDisk)
-                    }
-
-                    HStack(spacing: 20) {
-                        if settings.showRAM {
-                            HStack(spacing: 8) {
-                                Text("RAM Biçimi:")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(Theme.subtleText)
-                                Picker("", selection: $settings.ramFormat) {
-                                    ForEach(RAMDisplayFormat.allCases) { fmt in
-                                        Text(fmt.title).tag(fmt)
-                                    }
-                                }
-                                .pickerStyle(.segmented)
-                                .frame(width: 240)
+                            Toggle(isOn: $settings.showLabels) {
+                                Text("CPU ve RAM etiketlerini göster")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.white.opacity(0.88))
                             }
-                        }
+                            .toggleStyle(.checkbox)
 
-                        Toggle(isOn: $settings.showLabels) {
-                            Text("Birden fazla veri açıkken 'CPU / RAM' etiketi yaz")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.white.opacity(0.88))
+                            Spacer()
                         }
-                        .toggleStyle(.checkbox)
-
-                        Spacer()
+                        .padding(.top, 4)
                     }
-                    .padding(.top, 4)
-                }
 
-                Divider().overlay(Color.white.opacity(0.09))
+                    Divider().overlay(Color.white.opacity(0.09))
+                }
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Ölçüm Yenileme Sıklığı")
+                        Text("Ayrıntıların Yenileme Sıklığı")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.white)
-                        Text("Daha uzun süre pil tasarrufunu artırır")
+                        Text("Menü çubuğunda CPU, RAM ve ağ her saniye güncellenir.")
                             .font(.system(size: 11.5))
                             .foregroundStyle(Theme.subtleText)
                     }
@@ -548,7 +544,7 @@ struct SettingsView: View {
     private var aboutCard: some View {
         GlassCard(padding: 16) {
             HStack {
-                Text("Süpürgeç · Sürüm 0.6 Alpha")
+                Text("Süpürgeç · Sürüm 0.6.3 Alpha")
                     .font(.system(size: 13.5, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
                 Spacer()

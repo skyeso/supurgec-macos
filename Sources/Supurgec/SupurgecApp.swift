@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     static let showMainNotification = Notification.Name("com.eso.supurgec.showMainWindow")
 
     private var statusItem: NSStatusItem?
+    private let menuBarImages = MenuBarImageCache()
     private let popover = NSPopover()
     private var mainWindow: NSWindow?
     private var cancellables = Set<AnyCancellable>()
@@ -228,15 +229,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     // MARK: - Kişiselleştirilebilir Menü Çubuğu Öğesi
 
     private func setupStatusBarItem() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let item = NSStatusBar.system.statusItem(withLength: MenuBarContent.standardWidth)
         self.statusItem = item
 
         if let button = item.button {
-            button.alignment = .center
-            button.font = MenuBarSettings.metricFont
-            button.imageHugsTitle = true
+            button.title = ""
+            button.imagePosition = .imageOnly
+            button.imageScaling = .scaleNone
             button.target = self
             button.action = #selector(togglePopover(_:))
+            NotificationCenter.default.publisher(for: NSWindow.didChangeBackingPropertiesNotification)
+                .filter { [weak button] in ($0.object as? NSWindow) === button?.window }
+                .sink { [weak self] _ in self?.refreshStatusBarAppearance() }
+                .store(in: &cancellables)
+            button.publisher(for: \.effectiveAppearance, options: [.new])
+                .receive(on: RunLoop.main)
+                .sink { [weak self] _ in self?.refreshStatusBarAppearance() }
+                .store(in: &cancellables)
         }
 
         popover.behavior = .transient
@@ -247,48 +256,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
         refreshStatusBarAppearance()
 
-        SystemMonitor.shared.$menuBarTick
-            .receive(on: RunLoop.main)
+        // Ölçümler ana iş parçacığında tamamlanır. Menü takibi sırasında da hemen çiz.
+        SystemMonitor.shared.menuBarDidUpdate
             .sink { [weak self] _ in
-                self?.refreshStatusBarTextOnly()
+                self?.refreshStatusBarAppearance()
             }
             .store(in: &cancellables)
 
         MenuBarSettings.shared.objectWillChange
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
+            .sink { _ in
                 DispatchQueue.main.async {
                     SystemMonitor.shared.applyRefreshIntervalChange()
                     SystemMonitor.shared.updateFull()
-                    self?.refreshStatusBarAppearance()
                 }
             }
             .store(in: &cancellables)
     }
 
     private func refreshStatusBarAppearance() {
-        guard let button = statusItem?.button else { return }
-        let settings = MenuBarSettings.shared
-
-        if let symbol = settings.iconChoice.symbolName,
-           let img = NSImage(systemSymbolName: symbol, accessibilityDescription: "Süpürgeç") {
-            img.isTemplate = true
-            button.image = img
-        } else {
-            button.image = nil
-        }
-
-        refreshStatusBarTextOnly()
-        button.imagePosition = button.image == nil ? .noImage : (button.title.isEmpty ? .imageOnly : .imageLeading)
-    }
-
-    private func refreshStatusBarTextOnly() {
-        guard let button = statusItem?.button else { return }
-        let title = MenuBarSettings.shared.attributedTitle(
-            monitor: SystemMonitor.shared, font: button.font ?? MenuBarSettings.metricFont,
-            hasIcon: button.image != nil
-        )
-        if !button.attributedTitle.isEqual(to: title) { button.attributedTitle = title }
+        guard let statusItem, let button = statusItem.button else { return }
+        let content = MenuBarSettings.shared.content(monitor: SystemMonitor.shared)
+        let dark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let scale = button.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1
+        let image = menuBarImages.image(for: content, dark: dark, scale: scale)
+        guard button.image !== image else { return }
+        if statusItem.length != image.size.width { statusItem.length = image.size.width }
+        button.image = image
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {

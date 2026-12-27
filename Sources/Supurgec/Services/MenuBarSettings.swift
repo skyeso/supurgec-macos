@@ -53,6 +53,9 @@ final class MenuBarSettings: ObservableObject {
 
     private let defaults = UserDefaults.standard
 
+    @Published var customLayout: Bool {
+        didSet { defaults.set(customLayout, forKey: "mb.customLayout") }
+    }
     @Published var iconChoice: MenuBarIconChoice {
         didSet { defaults.set(iconChoice.rawValue, forKey: "mb.iconChoice") }
     }
@@ -110,6 +113,7 @@ final class MenuBarSettings: ObservableObject {
     }
 
     private init() {
+        self.customLayout = defaults.bool(forKey: "mb.customLayout")
         let savedIcon = defaults.string(forKey: "mb.iconChoice") ?? MenuBarIconChoice.none.rawValue
         self.iconChoice = MenuBarIconChoice(rawValue: savedIcon) ?? .none
         self.showCPU = defaults.object(forKey: "mb.showCPU") as? Bool ?? true
@@ -124,100 +128,56 @@ final class MenuBarSettings: ObservableObject {
         self.refreshInterval = savedInterval > 0 ? savedInterval : 2.0
     }
 
-    var needsBackgroundMemoryOrNet: Bool {
-        showRAM || showNetwork || showDisk || showTemperature
+    struct Selection {
+        var showCPU = true
+        var showRAM = true
+        var showNetwork = true
+        var showTemperature = false
+        var showDisk = false
+
+        var hasMetrics: Bool {
+            showCPU || showRAM || showNetwork || showDisk || showTemperature
+        }
     }
 
-    static let metricFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-
-    struct Metric {
-        let text: String
-        let minWidth: CGFloat
+    // İzleyici ve çizim aynı verileri kullanır. Özel tercihler standart düzenden bağımsızdır.
+    var selection: Selection {
+        guard customLayout else { return Selection() }
+        return Selection(showCPU: showCPU, showRAM: showRAM, showNetwork: showNetwork,
+                         showTemperature: showTemperature, showDisk: showDisk)
     }
 
-    func metrics(monitor: SystemMonitor, font: NSFont) -> [Metric] {
-        var parts: [Metric] = []
-        func append(_ text: String, minimum sample: String) {
-            let width = (sample as NSString).size(withAttributes: [.font: font]).width
-            parts.append(Metric(text: text, minWidth: width))
+    func content(monitor: SystemMonitor) -> MenuBarContent {
+        let visible = selection
+        var parts: [MenuBarContent.Metric] = []
+        if visible.showCPU {
+            parts.append(.cpu(formatPercent(monitor.cpuPercentInt)))
         }
-
-        let multi = [showCPU, showRAM, showNetwork, showDisk, showTemperature].filter { $0 }.count > 1
-
-        if showCPU {
-            let label = (showLabels && multi) ? "CPU " : ""
-            append("\(label)\(formatPercent(monitor.cpuPercentInt))", minimum: "\(label)%99")
+        if visible.showTemperature {
+            let degrees = monitor.cpuTemperature.map { String(min(max(Int($0.rounded()), 0), 118)) }
+            parts.append(.temperature((degrees ?? "—") + "°C"))
         }
-
-        if showTemperature {
-            if let temp = monitor.cpuTemperature {
-                let degrees = min(max(Int(temp.rounded()), 0), 118)
-                append("\(degrees)°C", minimum: "99°C")
+        if visible.showRAM {
+            if customLayout && ramFormat == .percent {
+                parts.append(.ram(formatPercent(Int((monitor.memoryRatio * 100).rounded()))))
             } else {
-                append("—°C", minimum: "99°C")
-            }
-        }
-
-        if showRAM {
-            let label = (showLabels && multi) ? "RAM " : (showLabels && !showCPU ? "RAM " : "")
-            switch ramFormat {
-            case .percent:
-                let pct = Int((monitor.memoryRatio * 100).rounded())
-                append("\(label)\(formatPercent(pct))", minimum: "\(label)%99")
-            case .gigabytes:
                 let gb = monitor.memoryUsed / (1024 * 1024 * 1024)
-                append(String(format: "%@%.1fG", label, gb), minimum: "\(label)99.9G")
+                parts.append(.ram(String(format: "%.1fG", gb)))
             }
         }
-
-        if showNetwork {
-            append(formatNetworkSpeed(monitor.netIn), minimum: "↓9.9M")
+        if visible.showNetwork {
+            parts.append(.rates(upload: monitor.netOut, download: monitor.netIn))
         }
-
-        if showDisk {
+        if visible.showDisk {
             let freeGB = max(0, monitor.diskTotal - monitor.diskUsed) / 1_000_000_000
-            append(String(format: "%.0fG", freeGB), minimum: "99G")
+            parts.append(.disk(String(format: "%.0fG", freeGB)))
         }
 
-        return parts
-    }
-
-    func attributedTitle(monitor: SystemMonitor, font: NSFont, hasIcon: Bool) -> NSAttributedString {
-        let parts = metrics(monitor: monitor, font: font)
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
-        // AppKit'in ikon aralığını 12 puntoda yaklaşık 4 puntoya tamamla.
-        let prefix = hasIcon && !parts.isEmpty ? "\u{2006}" : ""
-        let title = NSMutableAttributedString(string: prefix, attributes: attributes)
-        let separator = NSAttributedString(string: "\u{2002}", attributes: attributes)
-        for (index, part) in parts.enumerated() {
-            if index > 0 { title.append(separator) }
-            let value = NSAttributedString(string: part.text, attributes: attributes)
-            title.append(value)
-            // Eksik genişliği yalnızca son karakterin ardına ekle. Ok ve sayı bitişik kalır.
-            let extra = part.minWidth - value.size().width
-            if extra > 0 {
-                title.addAttribute(.kern, value: extra, range: NSRange(location: title.length - 1, length: 1))
-            }
-        }
-        return title
+        return MenuBarContent(symbol: customLayout ? iconChoice.symbolName : nil, metrics: parts,
+                              showLabels: !customLayout || showLabels)
     }
 
     private func formatPercent(_ value: Int) -> String {
         "%\(min(max(value, 0), 100))"
     }
-
-        private func formatNetworkSpeed(_ bytesPerSec: Double) -> String {
-        let mbps = max(0, bytesPerSec) / (1024 * 1024)
-        if mbps >= 1000.0 {
-            return String(format: "↓%.1fG", min(mbps / 1024.0, 99.9))
-        } else if mbps >= 9.95 {
-            return String(format: "↓%.0fM", mbps)
-        } else if mbps >= 0.1 {
-            return String(format: "↓%.1fM", mbps)
-        } else {
-            let kbps = Int(min(max(0, (bytesPerSec / 1024).rounded()), 999))
-            return "↓\(kbps)K"
-        }
-    }
-
 }
