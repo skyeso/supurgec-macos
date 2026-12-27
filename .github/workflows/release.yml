@@ -2,6 +2,8 @@ name: Build & Release macOS App
 
 on:
   push:
+    branches: [main]
+    paths: [".github/workflows/release.yml"]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -17,11 +19,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Build Süpürgeç.app & Release Archives
+      - name: Show build toolchain
         run: |
-          chmod +x build.sh package_release.sh
-          ./build.sh
-          ./package_release.sh
+          xcodebuild -version
+          xcrun --show-sdk-version
+          swift --version
+
+      - name: Build and sign Süpürgeç.app
+        run: ./build.sh
+
+      - name: Package ZIP and DMG
+        run: ./package_release.sh
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v7
@@ -31,23 +39,13 @@ jobs:
             build/*.dmg
             build/*.zip
 
-      - name: Check Existing Release Assets
-        if: startsWith(github.ref, 'refs/tags/v')
-        id: check_release
+      - name: Create release only for a new version tag
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" --json assets -q '.assets | length' 2>/dev/null | grep -q '^[2-9]'; then
-            echo "has_assets=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_assets=false" >> "$GITHUB_OUTPUT"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null; then
+            echo "Release already exists. Leaving all assets unchanged."
+            exit 0
           fi
-
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') && steps.check_release.outputs.has_assets != 'true'
-        uses: softprops/action-gh-release@v3
-        with:
-          files: |
-            build/*.dmg
-            build/*.zip
-          generate_release_notes: true
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes build/*.dmg build/*.zip

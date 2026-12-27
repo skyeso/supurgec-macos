@@ -1,3 +1,4 @@
+import CRemoveFile
 import Foundation
 import Darwin
 
@@ -129,7 +130,7 @@ enum FileUtils {
             defer { close(fd) }
             // removefileat varsayılan olarak bağları izlemez ve başka bağlama noktalarına geçmez.
             let result = type == S_IFDIR
-                ? removefileat(fd, url.lastPathComponent, nil, UInt32(REMOVEFILE_RECURSIVE))
+                ? supurgec_remove_directory_at(fd, url.lastPathComponent)
                 : unlinkat(fd, url.lastPathComponent, 0)
             guard result == 0 else { throw posixError() }
             guard confirmedAbsent else { throw POSIXError(.EIO) }
