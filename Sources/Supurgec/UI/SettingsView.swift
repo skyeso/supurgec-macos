@@ -27,7 +27,9 @@ struct SettingsView: View {
 
                 if let banner = statusBanner {
                     HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.successGreen)
+                        let warning = banner.hasPrefix("⚠️")
+                        Image(systemName: warning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(warning ? Theme.warningAmber : Theme.successGreen)
                         Text(banner).font(.system(size: 12.5)).foregroundStyle(.white)
                         Spacer()
                         Button { statusBanner = nil } label: {
@@ -77,16 +79,25 @@ struct SettingsView: View {
                         Text("Canlı Önizleme:")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.faintText)
-                        HStack(spacing: 3) {
+                        HStack(spacing: 4) {
                             if let sym = settings.iconChoice.symbolName {
                                 Image(systemName: sym)
                                     .font(.system(size: 12, weight: .medium))
                             }
-                            Text(settings.formattedTitle(monitor: monitor).trimmingCharacters(in: .whitespaces))
-                                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                            let metrics = settings.metrics(monitor: monitor, font: MenuBarSettings.metricFont)
+                            if !metrics.isEmpty {
+                                HStack(spacing: 6) {
+                                    ForEach(metrics.indices, id: \.self) { index in
+                                        Text(metrics[index].text)
+                                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                                            .frame(minWidth: metrics[index].minWidth, alignment: .leading)
+                                    }
+                                }
+                                .fixedSize()
+                            }
                         }
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 4)
                         .padding(.vertical, 4)
                         .background(
                             RoundedRectangle(cornerRadius: 6)
@@ -146,7 +157,7 @@ struct SettingsView: View {
                 Divider().overlay(Color.white.opacity(0.09))
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Üst Barda Gösterilecek Veriler (Sabit genişlikli, sağa sola kayma yapmaz)")
+                    Text("Üst Barda Gösterilecek Veriler")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.9))
 
@@ -288,13 +299,6 @@ struct SettingsView: View {
                         tint: Theme.successGreen
                     )
                     selfStatBox(
-                        title: "Kendi GPU Kullanımı",
-                        value: monitor.selfGPUActive ? "Aktif" : "%0",
-                        detail: monitor.selfGPUActive ? "Tarama animasyonu aktif" : "Boştayken animasyonlar kapalı",
-                        icon: "sparkles.tv.fill",
-                        tint: Theme.warningAmber
-                    )
-                    selfStatBox(
                         title: "Kendi Disk Okuma/Yazma",
                         value: formatDiskSpeed(monitor.selfDiskSpeedBps),
                         detail: "Toplam: \((Int64(monitor.selfDiskReadBytes + monitor.selfDiskWriteBytes)).formattedBytes)",
@@ -409,12 +413,12 @@ struct SettingsView: View {
 
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 8) {
-                            Text("Şifresiz RAM Boşaltma ve DNS Temizleme Yetkisi")
+                            Text("Şifresiz RAM, DNS ve Fan Kontrolü Yetkisi")
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(Theme.primaryText)
                             statusPill(active: helperInstalled)
                         }
-                        Text("Aktif olduğunda RAM boşaltırken ve DNS sıfırlarken her seferinde şifre sormaz.")
+                        Text("Yetki kaldırılırken fanlar otomatik moda döner ve fan yardımcısı durdurulur.")
                             .font(.system(size: 12))
                             .foregroundStyle(Theme.subtleText)
                             .fixedSize(horizontal: false, vertical: true)
@@ -422,10 +426,15 @@ struct SettingsView: View {
                     Spacer()
                     if helperInstalled {
                         Button("Yetkiyi Kaldır") {
-                            let r = Shell.runAsAdmin("/bin/rm -f \(Shell.quote(Shell.sudoersPath))")
-                            refreshPermissionStates()
-                            if r.ok { statusBanner = "Şifresiz yetki kaldırıldı." }
+                            Task {
+                                let ok = await monitor.revokeHelperAuthorization()
+                                refreshPermissionStates()
+                                statusBanner = ok
+                                    ? "Fanlar otomatik modda. Yardımcı durduruldu ve şifresiz yetki kaldırıldı."
+                                    : "⚠️ Yetki kaldırma iptal edildi veya güvenli kapanış doğrulanamadı."
+                            }
                         }
+                        .disabled(monitor.revokingHelper)
                         .buttonStyle(.plain)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Theme.primaryText)
@@ -534,19 +543,14 @@ struct SettingsView: View {
         .background(Capsule().fill(Color.white.opacity(0.05)))
     }
 
-    // MARK: - 4. Hakkında & Katkı Kartı
+    // MARK: - 4. Hakkında
 
     private var aboutCard: some View {
         GlassCard(padding: 16) {
             HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Süpürgeç · Sürüm 0.6 Alpha")
-                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                    Text("Ensar Gemici katkılarıyla geliştirilmiştir.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.subtleText)
-                }
+                Text("Süpürgeç · Sürüm 0.6 Alpha")
+                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
                 Spacer()
                 Text("macOS Yerel (SwiftUI + AppKit)")
                     .font(.system(size: 11, weight: .medium))

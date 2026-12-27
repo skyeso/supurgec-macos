@@ -6,7 +6,7 @@ struct MainWindowView: View {
     @ViewState private var hoveredModule: NavModule? = nil
     @ViewState private var selfCardHovered = false
 
-    @StateObject private var junkScanner: JunkScanner
+    @StateObject private var junkScanner = JunkScanner()
     @StateObject private var uninstaller = UninstallerModel()
     @StateObject private var optimization: OptimizationModel
     @StateObject private var maintenance: MaintenanceModel
@@ -15,13 +15,11 @@ struct MainWindowView: View {
     @ObservedObject private var monitor = SystemMonitor.shared
 
     init() {
-        let junk = JunkScanner()
         let opt = OptimizationModel()
         let maint = MaintenanceModel()
-        _junkScanner = StateObject(wrappedValue: junk)
         _optimization = StateObject(wrappedValue: opt)
         _maintenance = StateObject(wrappedValue: maint)
-        _smartScan = StateObject(wrappedValue: SmartScanModel(junkScanner: junk, optimization: opt, maintenance: maint))
+        _smartScan = StateObject(wrappedValue: SmartScanModel(optimization: opt, maintenance: maint))
     }
 
     private let sections = ["Genel", "Canlı İzleyici", "Temizlik", "Hız", "Uygulamalar", "Tercihler"]
@@ -133,14 +131,12 @@ struct MainWindowView: View {
                         Spacer(minLength: 0)
                     }
 
-                    // 3 Sabit Sütun: Tek haneden çift haneye çıkınca satır ASLA kaymaz veya alt satıra düşmez
+                    // 2 Sabit Sütun: Gerçek çekirdek CPU ve RAM tüketimi (kayma yapmaz)
                     HStack(spacing: 0) {
                         Text(String(format: "CPU %%%.1f", monitor.selfCPUPercent))
-                            .frame(width: 72, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         Text(String(format: "RAM %.0f MB", Double(monitor.selfMemoryBytes) / (1024 * 1024)))
-                            .frame(width: 82, alignment: .center)
-                        Text(monitor.selfGPUActive ? "GPU Aktif" : "GPU %0")
-                            .frame(width: 58, alignment: .trailing)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
                     }
                     .font(.system(size: 10, weight: .medium, design: .rounded))
                     .foregroundStyle(Theme.subtleText)
@@ -185,17 +181,11 @@ struct MainWindowView: View {
             .padding(.horizontal, 12)
             .padding(.top, 8)
 
-            // En Alt Sürüm ve Katkı İmzası
-            VStack(spacing: 2) {
-                Text("Alpha Sürüm 0.6.1")
-                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(Theme.subtleText)
-                Text("Ensar Gemici katkılarıyla")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Theme.faintText)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
+            Text("Alpha Sürüm 0.6.1")
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(Theme.subtleText)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
         }
         .frame(width: 258)
         .background(reduceTransparency ? Theme.sidebarSolid : Theme.sidebarSolid.opacity(0.95))
@@ -244,7 +234,7 @@ struct MainWindowView: View {
                         .foregroundStyle(active ? Color.white : Theme.subtleText)
                         .monospacedDigit()
                 } else if mod == .fanMonitor {
-                    Text(String(format: "%.0f°C", monitor.cpuTemperature))
+                    Text(monitor.cpuTemperature.map { String(format: "%.0f°C", $0) } ?? "—")
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                         .foregroundStyle(active ? Color.white : Theme.subtleText)
                         .monospacedDigit()

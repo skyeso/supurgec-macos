@@ -7,6 +7,7 @@ struct SystemJunkView: View {
     @ViewState private var selectedCategoryID: String?
     @ViewState private var searchText = ""
     @ViewState private var confirmTrashClean = false
+    @ViewState private var pendingTrashIDs = Set<UUID>()
 
     private let colors = NavModule.systemJunk.accentColors
 
@@ -31,6 +32,12 @@ struct SystemJunkView: View {
                     .padding(.bottom, 18)
 
             case .results:
+                if !scanner.scanFailures.isEmpty {
+                    Label("\(scanner.scanFailures.count) hedef okunamadı. \(scanner.scanFailures.prefix(2).joined(separator: ", "))",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(Theme.warningAmber)
+                        .lineLimit(2).padding(.horizontal)
+                }
                 if showingDetails {
                     detailsSplitView
                 } else {
@@ -428,18 +435,21 @@ struct SystemJunkView: View {
             }
 
             OrbActionButton(title: "Temizle", colors: colors, isDisabled: scanner.selectedSize == 0) {
-                let trashSelected = scanner.categories.first(where: { $0.id == "trash" })?.anySelected == true
-                if trashSelected {
+                pendingTrashIDs = Set(scanner.categories.filter { $0.id == "trash" }
+                    .flatMap { $0.items.filter(\.selected).map(\.id) })
+                if !pendingTrashIDs.isEmpty {
                     confirmTrashClean = true
                 } else {
                     Task { await scanner.clean() }
                 }
             }
         }
-        .alert("Çöp Kutusu Kalıcı Olarak Boşaltılsın mı?", isPresented: $confirmTrashClean) {
-            Button("Vazgeç", role: .cancel) {}
+        .alert("Seçili \(pendingTrashIDs.count) çöp öğesi kalıcı olarak silinsin mi?", isPresented: $confirmTrashClean) {
+            Button("Vazgeç", role: .cancel) { pendingTrashIDs = [] }
             Button("Evet, Kalıcı Olarak Temizle", role: .destructive) {
-                Task { await scanner.clean() }
+                let confirmed = pendingTrashIDs
+                pendingTrashIDs = []
+                Task { await scanner.clean(confirmedTrashIDs: confirmed) }
             }
         } message: {
             Text("Seçili öğeler arasında Çöp Kutusu da bulunuyor. Bu işlem geri alınamaz.")
@@ -458,11 +468,36 @@ struct SystemJunkView: View {
             Text("\(scanner.cleanedBytes.formattedBytes) Temizlendi!")
                 .font(.system(size: 33, weight: .bold, design: .rounded))
                 .foregroundStyle(.white)
-            Text("Gereksiz önbellek ve günlük dosyaları diskinizden güvenle kaldırıldı.")
+            Text(scanner.skippedNotice == nil ? "Seçili dosyalar kaldırıldı." : "Bazı öğeler kaldırılamadı veya korundu.")
                 .font(.system(size: 14))
                 .foregroundStyle(Theme.subtleText)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if let warn = scanner.skippedNotice {
+                HStack(spacing: 8) {
+                    Image(systemName: "shield.lefthalf.filled")
+                        .foregroundStyle(Theme.warningAmber)
+                    Text(warn)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Theme.primaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: 560)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Theme.warningAmber.opacity(0.12))
+                        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Theme.warningAmber.opacity(0.4), lineWidth: 1))
+                )
+            }
+            if !scanner.failedTargets.isEmpty {
+                ScrollView {
+                    Text(scanner.failedTargets.joined(separator: "\n"))
+                        .font(.caption).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxWidth: 560, maxHeight: 90)
+            }
         }
     }
 }

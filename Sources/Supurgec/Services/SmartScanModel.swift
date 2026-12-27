@@ -22,12 +22,13 @@ final class SmartScanModel: ObservableObject {
     @Published var optState: StepState = .waiting
 
     @Published var currentSubtitle: String = ""
+    @Published var speedDiagnosticSummary: String = ""
     @Published var runCleanJunk: Bool = true
     @Published var runFlushDNSAndCache: Bool = true
     @Published var freedBytes: Int64 = 0
     @Published var ranTasksCount: Int = 0
 
-    let junkScanner: JunkScanner
+    let junkScanner = JunkScanner(includeTrash: false)
     let optimization: OptimizationModel
     let maintenance: MaintenanceModel
 
@@ -35,8 +36,7 @@ final class SmartScanModel: ObservableObject {
         FileManager.default.fileExists(atPath: Shell.sudoersPath)
     }
 
-    init(junkScanner: JunkScanner, optimization: OptimizationModel, maintenance: MaintenanceModel) {
-        self.junkScanner = junkScanner
+    init(optimization: OptimizationModel, maintenance: MaintenanceModel) {
         self.optimization = optimization
         self.maintenance = maintenance
     }
@@ -44,7 +44,7 @@ final class SmartScanModel: ObservableObject {
     func startScan() async {
         guard phase != .scanning && phase != .running else { return }
         phase = .scanning
-        SystemMonitor.shared.beginTask("Akıllı Tarama yürütülüyor…", gpuAnimated: true)
+        SystemMonitor.shared.beginTask("Akıllı Tarama yürütülüyor…")
         cleanupState = .active
         speedState = .waiting
         optState = .waiting
@@ -57,20 +57,38 @@ final class SmartScanModel: ObservableObject {
         await junkScanner.scan()
         cleanupState = .finished
 
-        // 2. Hız & Bakım Analizi
+        // 2. Hız & Bakım Analizi (Gerçek bellek baskısı, önbellek, yardımcı yetki ve APFS snapshot kontrolü)
         speedState = .active
-        currentSubtitle = "RAM, DNS ve sistem önbellek görevleri kontrol ediliyor…"
+        currentSubtitle = "RAM önbelleği, takas alanı ve yerel anlık görüntüler kontrol ediliyor…"
         SystemMonitor.shared.updateTask("Akıllı Tarama: Hız görevleri denetleniyor…")
-        try? await Task.sleep(for: .milliseconds(500))
+        SystemMonitor.shared.updateFull()
+        let cachedBytes = SystemMonitor.shared.memCached
+        let swapBytes = SystemMonitor.shared.swapUsed
+        let hasHelper = self.hasPasswordlessHelper
+        speedDiagnosticSummary = await Task.detached(priority: .userInitiated) { () -> String in
+            let tmOut = Shell.run("/usr/bin/tmutil", ["listlocalsnapshots", "/"]).output
+            let snapCount = tmOut.split(separator: "\n").filter { $0.contains("com.apple.") }.count
+            var parts: [String] = []
+            if hasHelper {
+                parts.append("Önbellek RAM: \(cachedBytes.formattedMemory)")
+                if swapBytes >= 64 * 1024 * 1024 {
+                    parts.append("Takas: \(swapBytes.formattedMemory)")
+                }
+            } else {
+                parts.append("Quick Look & Launch Services yenileme hazır")
+            }
+            if snapCount > 0 {
+                parts.append("\(snapCount) yerel snapshot algılandı")
+            }
+            return parts.joined(separator: " · ")
+        }.value
         speedState = .finished
 
-        // 3. Optimizasyon & Başlangıç Öğeleri
+        // 3. Optimizasyon & Başlangıç Öğeleri (Gerçek asenkron tamamlama — sahte sleep yok!)
         optState = .active
         currentSubtitle = "Başlangıç servisleri ve işlemci yükü inceleniyor…"
         SystemMonitor.shared.updateTask("Akıllı Tarama: Servisler analiz ediliyor…")
-        optimization.refreshLaunchAgents()
-        optimization.refreshProcesses()
-        try? await Task.sleep(for: .milliseconds(500))
+        await optimization.refreshAnalysisAsync()
         optState = .finished
 
         runCleanJunk = junkScanner.selectedSize > 0
@@ -83,7 +101,7 @@ final class SmartScanModel: ObservableObject {
     func executeSmartClean() async {
         guard phase == .results else { return }
         phase = .running
-        SystemMonitor.shared.beginTask("Akıllı Bakım uygulanıyor…", gpuAnimated: true)
+        SystemMonitor.shared.beginTask("Akıllı Bakım uygulanıyor…")
         var freed: Int64 = 0
         var taskCount = 0
 
@@ -120,15 +138,17 @@ final class SmartScanModel: ObservableObject {
         freedBytes = freed
         ranTasksCount = taskCount
         currentSubtitle = ""
-        SystemMonitor.shared.endTask("✓ Akıllı Bakım tamamlandı")
+        SystemMonitor.shared.endTask(junkScanner.skippedNotice == nil ? "✓ Akıllı Bakım tamamlandı" : "⚠️ Bazı öğeler atlandı")
         phase = .done
     }
 
     func reset() {
+        junkScanner.reset()
         phase = .idle
         cleanupState = .waiting
         speedState = .waiting
         optState = .waiting
         currentSubtitle = ""
+        speedDiagnosticSummary = ""
     }
 }

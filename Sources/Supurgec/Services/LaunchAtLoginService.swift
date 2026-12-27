@@ -10,27 +10,36 @@ enum LaunchAtLoginService {
         SMAppService.mainApp.status == .enabled
     }
 
-    /// Eski ~/Library/LaunchAgents dosyasını (siyah terminal ikonu çıkaran kaydı) temizler.
-    static func removeLegacyPlistIfPresent() {
-        if FileManager.default.fileExists(atPath: legacyPlistURL.path) {
-            let uid = getuid()
-            _ = Shell.run("/bin/launchctl", ["bootout", "gui/\(uid)", legacyPlistURL.path])
-            try? FileManager.default.removeItem(at: legacyPlistURL)
+    private static let initializedKey = "login.sm.initialized"
+
+    static func initializeIfNeeded() {
+        if !UserDefaults.standard.bool(forKey: initializedKey) {
+            setEnabled(true)
+        } else if isEnabled {
+            removeLegacyPlistIfPresent()
         }
+    }
+
+    private static func removeLegacyPlistIfPresent() {
+        guard isEnabled, FileManager.default.fileExists(atPath: legacyPlistURL.path) else { return }
+        let result = Shell.run("/bin/launchctl", ["bootout", "gui/\(getuid())", legacyPlistURL.path])
+        guard result.status == 0 || result.output.contains("Could not find service") else { return }
+        do { try FileManager.default.removeItem(at: legacyPlistURL) }
+        catch { NSLog("Eski başlatıcı kaldırılamadı. %@", error.localizedDescription) }
     }
 
     @discardableResult
     static func setEnabled(_ enabled: Bool) -> Bool {
-        removeLegacyPlistIfPresent()
+        let service = SMAppService.mainApp
         do {
             if enabled {
-                if SMAppService.mainApp.status != .enabled {
-                    try SMAppService.mainApp.register()
-                }
+                if service.status == .notRegistered { try service.register() }
+                guard service.status == .enabled else { return false }
+                UserDefaults.standard.set(true, forKey: initializedKey)
+                removeLegacyPlistIfPresent()
             } else {
-                if SMAppService.mainApp.status == .enabled {
-                    try SMAppService.mainApp.unregister()
-                }
+                if service.status != .notRegistered { try service.unregister() }
+                guard service.status == .notRegistered else { return false }
             }
             return true
         } catch {

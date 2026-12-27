@@ -11,6 +11,7 @@ struct MaintenanceTask: Identifiable {
     let command: String
     var selected: Bool
     var status: Status = .idle
+    var exitCode: Int32?
 }
 
 @MainActor
@@ -34,7 +35,7 @@ final class MaintenanceModel: ObservableObject {
               command: "qlmanage -r cache; qlmanage -r", selected: true),
         .init(id: "spotlight", title: "Spotlight'ı Yeniden İndeksle",
               detail: "Arama sonuçları eksik veya hatalıysa Spotlight dizinini baştan oluşturur.",
-              icon: "magnifyingglass", admin: true, oneTimeAuth: false, command: "mdutil -E /", selected: false),
+              icon: "magnifyingglass", admin: true, oneTimeAuth: false, command: "/usr/bin/mdutil -E /", selected: false),
         .init(id: "fonts", title: "Font Önbelleğini Temizle",
               detail: "Bozuk görünen yazı tiplerini düzeltir. Sonrasında yeniden başlatma önerilir.",
               icon: "textformat", admin: false, oneTimeAuth: false,
@@ -42,7 +43,7 @@ final class MaintenanceModel: ObservableObject {
         .init(id: "snapshots", title: "Yerel Time Machine Anlık Görüntülerini Sil",
               detail: "Diskte yer kaplayan yerel Time Machine anlık görüntülerini inceltir.",
               icon: "clock.arrow.circlepath", admin: true, oneTimeAuth: false,
-              command: "tmutil thinlocalsnapshots / 999999999999 4", selected: false),
+              command: "/usr/bin/tmutil thinlocalsnapshots / 999999999999 4", selected: false),
         .init(id: "dock", title: "Dock ve Finder'ı Yeniden Başlat",
               detail: "Takılan veya yanıt vermeyen Dock ve Finder süreçlerini tazeler.",
               icon: "dock.rectangle", admin: false, oneTimeAuth: false,
@@ -55,11 +56,14 @@ final class MaintenanceModel: ObservableObject {
 
     func runSelected() async {
         let sel = tasks.indices.filter { tasks[$0].selected }
-        guard !sel.isEmpty else { return }
+        guard !running, !sel.isEmpty else { return }
         running = true
         finished = false
-        SystemMonitor.shared.beginTask("Bakım görevleri çalıştırılıyor…", gpuAnimated: true)
-        for i in tasks.indices { tasks[i].status = tasks[i].selected ? .running : .idle }
+        SystemMonitor.shared.beginTask("Bakım görevleri çalıştırılıyor…")
+        for i in tasks.indices {
+            tasks[i].exitCode = nil
+            tasks[i].status = tasks[i].selected ? .running : .idle
+        }
 
         // 1. Yönetici yetkisi gerektirmeyen görevler
         for i in sel where !tasks[i].admin {
@@ -77,6 +81,7 @@ final class MaintenanceModel: ObservableObject {
                 }
                 return Shell.run("/bin/zsh", ["-c", cmd])
             }.value
+            tasks[i].exitCode = r.status
             tasks[i].status = r.status == 0 ? .done : .failed
         }
 
@@ -93,18 +98,22 @@ final class MaintenanceModel: ObservableObject {
         }
 
         // 3. Kalan tam yönetici görevleri (Spotlight / Time Machine)
-        let otherAdmin = sel.filter { tasks[$0].admin && !tasks[$0].oneTimeAuth }
-        if !otherAdmin.isEmpty {
-            SystemMonitor.shared.updateTask("Bakım: Sistem görevleri yürütülüyor…")
-            await Task.yield()
-            let cmd = otherAdmin.map { tasks[$0].command }.joined(separator: "; ")
-            let r = Shell.runAsAdmin(cmd)
-            for i in otherAdmin { tasks[i].status = r.ok ? .done : .failed }
+        for i in sel where tasks[i].admin && !tasks[i].oneTimeAuth {
+            SystemMonitor.shared.updateTask("Bakım: \(tasks[i].title)…")
+            // osascript'in çıkış kodu, çalıştırılan yardımcı programın kodundan farklıdır.
+            let command = "(\(tasks[i].command)) >/dev/null 2>&1; /usr/bin/printf '%d' \"$?\""
+            let result = await Shell.runAsAdminAsync(command)
+            let code = result.ok ? Int32(result.output.trimmingCharacters(in: .whitespacesAndNewlines)) : nil
+            tasks[i].exitCode = code
+            tasks[i].status = code == 0 ? .done : .failed
         }
 
         running = false
         finished = true
-        SystemMonitor.shared.endTask("✓ Bakım görevleri tamamlandı")
+        let failures = sel.filter { tasks[$0].status == .failed }.count
+        SystemMonitor.shared.endTask(failures == 0
+            ? "✓ Bakım görevleri tamamlandı"
+            : "Bakımda \(sel.count) görevden \(failures) tanesi tamamlanamadı.")
     }
 
     func reset() {

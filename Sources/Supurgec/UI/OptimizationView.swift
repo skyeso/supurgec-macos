@@ -40,12 +40,12 @@ struct OptimizationView: View {
                     model.refresh(manual: true)
                 } label: {
                     HStack(spacing: 6) {
-                        if model.refreshingProcesses {
+                        if model.isRefreshing {
                             ProgressView().controlSize(.small)
                         } else {
                             Image(systemName: "arrow.clockwise")
                         }
-                        Text(model.refreshingProcesses ? "Ölçülüyor…" : "Yenile")
+                        Text(model.isRefreshing ? "Ölçülüyor…" : "Yenile")
                     }
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.white)
@@ -54,7 +54,7 @@ struct OptimizationView: View {
                     .background(Capsule().fill(Color.white.opacity(0.09)))
                 }
                 .buttonStyle(.plain)
-                .disabled(model.refreshingProcesses)
+                .disabled(model.isRefreshing)
             }
             .padding(.top, 8)
 
@@ -73,7 +73,27 @@ struct OptimizationView: View {
                         .foregroundStyle(.white)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button { model.message = nil } label: {
+                    if model.pendingAdminKill != nil {
+                        Button {
+                            model.confirmAdminKill()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "lock.open.fill")
+                                    .font(.system(size: 10.5))
+                                Text("Yönetici İzniyle Sonlandır")
+                            }
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Theme.warningAmber.opacity(0.28)).overlay(Capsule().strokeBorder(Theme.warningAmber.opacity(0.6), lineWidth: 1)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button {
+                        model.message = nil
+                        model.pendingAdminKill = nil
+                    } label: {
                         Image(systemName: "xmark").font(.system(size: 11)).foregroundStyle(Theme.subtleText)
                     }
                     .buttonStyle(.plain)
@@ -97,12 +117,11 @@ struct OptimizationView: View {
         .padding(.horizontal, 26)
         .padding(.bottom, 18)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear {
-            if model.launchAgents.isEmpty && model.processes.isEmpty {
-                model.refresh()
-            }
-        }
+        .onAppear { model.loadMissingSources() }
         .task(id: tab) {
+            if tab == .login && !model.loaded.contains(.login) {
+                await model.refreshLoginItemsAsync()
+            }
             guard tab == .processes else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(4.0))
@@ -219,6 +238,11 @@ struct OptimizationView: View {
                                             .padding(.vertical, 2)
                                             .background(Capsule().fill(Color.white.opacity(0.05)))
                                             .foregroundStyle(Theme.subtleText)
+
+                                        Text(item.stateDescription)
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(item.isDisabled == false && item.isLoaded == true
+                                                ? Theme.successGreen : Theme.warningAmber)
                                     }
 
                                     Text(item.plainExplanation)
@@ -240,21 +264,41 @@ struct OptimizationView: View {
 
                                 HStack(spacing: 8) {
                                     RevealInFinderButton(url: item.url)
-                                    Button(item.recommendation == .orphaned ? "Kalıntıyı Sil" : "Devre Dışı Bırak") {
-                                        model.disable(item)
+                                    if item.isDisabled == nil {
+                                        Text("Durum bilinmiyor").foregroundStyle(Theme.subtleText)
+                                    } else if item.isDisabled == true {
+                                        Button("Etkinleştir") {
+                                            model.enable(item)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(Theme.successGreen)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            Capsule()
+                                                .fill(Theme.successGreen.opacity(0.12))
+                                                .overlay(Capsule().strokeBorder(Theme.successGreen.opacity(0.35), lineWidth: 1))
+                                        )
+                                        .fixedSize()
+                                    } else {
+                                        Button("Devre Dışı Bırak") {
+                                            model.disable(item)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(Theme.primaryText)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            Capsule()
+                                                .fill(Theme.neutralBtnFill)
+                                                .overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1))
+                                        )
+                                        .fixedSize()
                                     }
-                                    .buttonStyle(.plain)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(Theme.primaryText)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(
-                                        Capsule()
-                                            .fill(Theme.neutralBtnFill)
-                                            .overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1))
-                                    )
-                                    .fixedSize()
                                 }
+                                .disabled(model.changingService != nil)
                             }
                             .padding(12)
                             .background(
@@ -301,7 +345,9 @@ struct OptimizationView: View {
 
     private var loginItemsList: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let err = model.loginItemsError {
+            if model.isLoading(.login) {
+                ProgressView("Giriş öğeleri okunuyor…")
+            } else if let err = model.loginItemsError {
                 VStack(alignment: .leading, spacing: 10) {
                     Label(err, systemImage: "lock.shield")
                         .font(.system(size: 13))
@@ -448,7 +494,7 @@ struct OptimizationView: View {
                                 .monospacedDigit()
                                 .frame(width: 105, alignment: .trailing)
 
-                            Text(proc.memoryMB >= 1024 ? String(format: "%.2f GB", proc.memoryMB / 1024.0) : String(format: "%.0f MB", proc.memoryMB))
+                            Text(proc.memoryBytes.formattedMemory)
                                 .font(.system(size: 13, weight: model.sortOrder == .memory ? .bold : .medium, design: .rounded))
                                 .foregroundStyle(model.sortOrder == .memory ? Theme.primaryText : Theme.subtleText)
                                 .monospacedDigit()
@@ -463,15 +509,24 @@ struct OptimizationView: View {
                                         .padding(.vertical, 5)
                                         .background(Capsule().fill(Color.white.opacity(0.05)))
                                 } else {
-                                    Button("Sonlandır") {
+                                    let isKilling = model.terminatingProcessIDs.contains(proc.id)
+                                    Button {
                                         model.kill(proc)
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            if isKilling {
+                                                ProgressView().controlSize(.mini)
+                                            }
+                                            Text(isKilling ? "Kapatılıyor…" : "Sonlandır")
+                                        }
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(Theme.primaryText)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 5)
+                                        .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                                     }
                                     .buttonStyle(.plain)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(Theme.primaryText)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 5)
-                                    .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
+                                    .disabled(isKilling)
                                 }
                             }
                             .frame(width: 112, alignment: .trailing)

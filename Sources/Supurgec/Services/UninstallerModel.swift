@@ -1,8 +1,10 @@
 import AppKit
+import Darwin
 
-struct LeftoverItem: Identifiable, Hashable {
+struct LeftoverItem: Identifiable, Hashable, Sendable {
     let id = UUID()
-    let url: URL
+    let target: FileUtils.Target
+    var url: URL { target.url }
     let size: Int64
     let kind: String
     let requiresAdmin: Bool
@@ -11,8 +13,9 @@ struct LeftoverItem: Identifiable, Hashable {
     var name: String { url.lastPathComponent }
 }
 
-struct AppInfo: Identifiable, Equatable {
-    let url: URL
+struct AppInfo: Identifiable, Equatable, Sendable {
+    let target: FileUtils.Target
+    var url: URL { target.url }
     let name: String
     let bundleID: String
     let executableName: String
@@ -22,7 +25,6 @@ struct AppInfo: Identifiable, Equatable {
     let isSystem: Bool
     let isSIPProtected: Bool
     var size: Int64?
-    var icon: NSImage?
     var id: String { url.path }
 
     static func == (a: AppInfo, b: AppInfo) -> Bool { a.id == b.id && a.size == b.size }
@@ -30,7 +32,8 @@ struct AppInfo: Identifiable, Equatable {
 
 @MainActor
 final class UninstallerModel: ObservableObject {
-    static let lsregisterPath = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    nonisolated static let lsregisterPath = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+    @Published private(set) var icons: [String: NSImage] = [:]
 
     @Published var apps: [AppInfo] = []
     @Published var loading = false
@@ -60,7 +63,7 @@ final class UninstallerModel: ObservableObject {
         }
     }
 
-    var selectedApp: AppInfo? { apps.first { $0.id == selectedID } }
+    var selectedApp: AppInfo? { checkedApps.first ?? apps.first { $0.id == selectedID } }
 
     var checkedApps: [AppInfo] {
         apps.filter { checkedIDs.contains($0.id) && !$0.isSIPProtected }
@@ -69,7 +72,7 @@ final class UninstallerModel: ObservableObject {
     /// Kaldırılacak hedef uygulamalar: Çoklu seçim varsa işaretliler, yoksa sağda açık olan uygulama.
     var activeTargetApps: [AppInfo] {
         if !checkedApps.isEmpty { return checkedApps }
-        if let s = selectedApp, !s.isSIPProtected { return [s] }
+        if let s = selectedApp { return [s] }
         return []
     }
 
@@ -92,7 +95,7 @@ final class UninstallerModel: ObservableObject {
     }
 
     func toggleLeftover(appID: String, index: Int) {
-        guard var list = leftoversByApp[appID], list.indices.contains(index) else { return }
+        guard !working, var list = leftoversByApp[appID], list.indices.contains(index) else { return }
         list[index].selected.toggle()
         leftoversByApp[appID] = list
     }
@@ -100,6 +103,7 @@ final class UninstallerModel: ObservableObject {
     // MARK: - Uygulama Listeleme ve Seçim
 
     func load() async {
+        guard !working, !loading, scanningAppIDs.isEmpty else { return }
         loading = true
         SystemMonitor.shared.beginTask("Kaldırıcı: Uygulamalar ve boyutları taranıyor…")
         let found = await Task.detached(priority: .userInitiated) { () -> [AppInfo] in
@@ -123,25 +127,31 @@ final class UninstallerModel: ObservableObject {
                 }
             }
         }.value
-        apps = found.map { var a = $0; a.icon = NSWorkspace.shared.icon(forFile: a.url.path); return a }
+        apps = found
+        leftoversByApp.removeAll()
+        checkedIDs.formIntersection(found.map(\.id))
+        icons = Dictionary(found.map { ($0.id, NSWorkspace.shared.icon(forFile: $0.id)) }, uniquingKeysWith: { first, _ in first })
+        for app in activeTargetApps { await ensureLeftoversScanned(for: app) }
         loading = false
         SystemMonitor.shared.endTask()
     }
 
     func select(_ app: AppInfo) async {
+        guard !working, !loading else { return }
+        if checkedIDs.count == 1 && !checkedIDs.contains(app.id) { checkedIDs.removeAll() }
         selectedID = app.id
         await ensureLeftoversScanned(for: app)
     }
 
     func toggleCheck(_ app: AppInfo) {
-        guard !app.isSIPProtected else { return }
+        guard !working, !loading, !app.isSIPProtected else { return }
         if checkedIDs.contains(app.id) {
             checkedIDs.remove(app.id)
         } else {
             checkedIDs.insert(app.id)
-            if selectedID == nil { selectedID = app.id }
             Task { await ensureLeftoversScanned(for: app) }
         }
+        if checkedIDs.count == 1 { selectedID = checkedIDs.first }
     }
 
     func clearSelection() {
@@ -149,6 +159,7 @@ final class UninstallerModel: ObservableObject {
     }
 
     func ensureLeftoversScanned(for app: AppInfo) async {
+        guard !working, !Self.isSelf(app.url, id: app.bundleID) else { return }
         if leftoversByApp[app.id] != nil || scanningAppIDs.contains(app.id) { return }
         scanningAppIDs.insert(app.id)
         SystemMonitor.shared.beginTask("\(app.name) tüm sistem kalıntıları taranıyor…")
@@ -161,308 +172,375 @@ final class UninstallerModel: ObservableObject {
         SystemMonitor.shared.endTask()
     }
 
-    // MARK: - Tekli veya Çoklu Kökten Yok Etme Motoru
+    struct Selection: Sendable {
+        let app: AppInfo
+        let items: [LeftoverItem]
+    }
 
-    func uninstallApps(_ targetApps: [AppInfo], permanently: Bool) async {
-        let removable = targetApps.filter { !$0.isSIPProtected }
-        guard !removable.isEmpty else { return }
+    struct Plan: Sendable {
+        let selections: [Selection]
+        let reset: Bool
+        let permanently: Bool
 
-        working = true
-        let labelText = removable.count == 1 ? removable[0].name : "\(removable.count) uygulama"
-        SystemMonitor.shared.beginTask("\(labelText) kökten kaldırılıyor…", gpuAnimated: true)
-        defer {
-            working = false
-            SystemMonitor.shared.endTask("✓ \(labelText) tamamen yok edildi")
+        var title: String {
+            let label = selections.count == 1 ? selections[0].app.name : "\(selections.count) uygulama"
+            return reset ? "\(label) verileri sıfırlansın mı?" : "\(label) kaldırılsın mı?"
         }
 
-        // Kalıntıları henüz taranmamış seçili uygulama varsa önce tara
-        for app in removable where leftoversByApp[app.id] == nil {
-            let snap = apps
-            let found = await Task.detached(priority: .userInitiated) {
-                Self.findLeftovers(app: app, allInstalledApps: snap)
-            }.value
-            leftoversByApp[app.id] = found
-        }
-
-        var totalFreed: Int64 = 0
-        var totalRemovedLeftovers = 0
-        var needAdminDeleteURLs: [URL] = []
-        var needAdminBootoutPlists: [URL] = []
-        var receiptPkgIDs: Set<String> = []
-        let uid = getuid()
-
-        for app in removable {
-            let appLeftovers = leftovers(for: app.id).filter(\.selected)
-            totalFreed += (app.size ?? 0) + appLeftovers.reduce(0) { $0 + $1.size }
-            totalRemovedLeftovers += appLeftovers.count
-
-            // 1. Ana uygulamayı ve paket içinden çalışan tüm yardımcı (Helper/Daemon) süreçleri kapat
-            await terminateAppAndHelpers(app)
-
-            // 2. Silmeden ÖNCE ana uygulamayı, gömülü LoginItems paketlerini ve Çöp'teki eski .app kopyalarını LaunchServices'ten düşür!
-            let loginItemsDir = app.url.appendingPathComponent("Contents/Library/LoginItems")
-            let embeddedLoginApps = FileUtils.children(of: loginItemsDir).filter { $0.pathExtension == "app" }
-            let leftoverApps = appLeftovers.map(\.url).filter { $0.pathExtension == "app" || $0.lastPathComponent.contains(".app") }
-            let urlsToUnregister = embeddedLoginApps + leftoverApps + [app.url]
-            let lsreg = Self.lsregisterPath
-            await Task.detached {
-                for u in urlsToUnregister {
-                    _ = Shell.run(lsreg, ["-u", u.path])
-                }
-            }.value
-
-            // 3. Tercih önbelleklerini (cfprefsd) hem ana/gömülü bundle ID'ler hem de bulunan ekstra tercih plist'leri için sıfırla
-            let prefDomains = appLeftovers
-                .filter { $0.url.path.contains("/Library/Preferences/") && $0.url.pathExtension.lowercased() == "plist" }
-                .map { ($0.url.lastPathComponent as NSString).deletingPathExtension }
-            let allIDs = Array(Set(([app.bundleID] + app.embeddedBundleIDs + prefDomains).filter { !$0.isEmpty }))
-            await Task.detached {
-                for bid in allIDs {
-                    _ = Shell.run("/usr/bin/defaults", ["delete", bid])
-                }
-            }.value
-
-            // 4. Servis plistleri ve kurulum kayıtlarını ayır
-            for item in appLeftovers {
-                let p = item.url.path
-                if p.hasPrefix("/private/var/db/receipts/") || p.hasPrefix("/var/db/receipts/") {
-                    receiptPkgIDs.insert((item.url.lastPathComponent as NSString).deletingPathExtension)
-                }
-                if p.contains("/LaunchAgents/") || p.contains("/LaunchDaemons/") {
-                    if !item.requiresAdmin {
-                        _ = await Task.detached {
-                            Shell.run("/bin/launchctl", ["bootout", "gui/\(uid)", p])
-                            return Shell.run("/bin/launchctl", ["unload", "-w", p])
-                        }.value
-                        do { try FileManager.default.removeItem(at: item.url) }
-                        catch {
-                            needAdminBootoutPlists.append(item.url)
-                            needAdminDeleteURLs.append(item.url)
-                        }
-                    } else {
-                        needAdminBootoutPlists.append(item.url)
-                        needAdminDeleteURLs.append(item.url)
-                    }
-                } else {
-                    if permanently {
-                        do { try FileManager.default.removeItem(at: item.url) }
-                        catch { needAdminDeleteURLs.append(item.url) }
-                    } else {
-                        let failed = FileUtils.trash([item.url])
-                        needAdminDeleteURLs.append(contentsOf: failed)
-                    }
-                }
-            }
-
-            // 5. Ana .app paketini ve Çöp Kutusu'nda varsa eski kopyalarını yok et!
-            if permanently {
-                do { try FileManager.default.removeItem(at: app.url) }
-                catch { needAdminDeleteURLs.append(app.url) }
-            } else {
-                let failed = FileUtils.trash([app.url])
-                needAdminDeleteURLs.append(contentsOf: failed)
-            }
-        }
-
-        // 6. Yönetici yetkisi gereken tüm dosyaları, servisleri ve Oturum Açma Öğeleri (BTM) yenilemesini TEK SEFERDE çalıştır!
-        if !needAdminDeleteURLs.isEmpty || !receiptPkgIDs.isEmpty {
-            var cmds: [String] = []
-            for p in needAdminBootoutPlists {
-                cmds.append("/bin/launchctl bootout system \(Shell.quote(p.path)) 2>/dev/null || /bin/launchctl unload -w \(Shell.quote(p.path)) 2>/dev/null || true")
-            }
-            let trashDir = FileUtils.home.appendingPathComponent(".Trash").path
-            let stamp = Int(Date().timeIntervalSince1970)
-            for (idx, u) in needAdminDeleteURLs.enumerated() {
-                let isServicePlist = u.path.contains("/LaunchDaemons/") || u.path.contains("/LaunchAgents/")
-                if permanently || isServicePlist {
-                    cmds.append("/bin/rm -rf \(Shell.quote(u.path))")
-                } else {
-                    let dest = "\(trashDir)/\(u.lastPathComponent)-\(stamp)-\(idx)"
-                    cmds.append("/bin/mv -f \(Shell.quote(u.path)) \(Shell.quote(dest)) && /usr/sbin/chown \(NSUserName()) \(Shell.quote(dest)) || true")
-                }
-            }
-            for pkg in receiptPkgIDs where !pkg.isEmpty {
-                cmds.append("/usr/sbin/pkgutil --forget \(Shell.quote(pkg)) 2>/dev/null || true")
-            }
-            // Kritik adım: LaunchServices ölü paket çöp toplamasını (-gc) çalıştır ve backgroundtaskmanagementd servisini
-            // yeniden başlat ki macOS Sistem Ayarları › Oturum Açma Öğeleri silinen geliştirici kaydını anında listeden düşürsün!
-            cmds.append("\(Shell.quote(Self.lsregisterPath)) -gc >/dev/null 2>&1 || true")
-            cmds.append("/usr/bin/killall backgroundtaskmanagementd 2>/dev/null || true")
-            cmds.append("/usr/bin/killall BackgroundTaskManagementAgent 2>/dev/null || true")
-            cmds.append("/usr/bin/killall -u \(Shell.quote(NSUserName())) cfprefsd 2>/dev/null || true")
-
-            _ = Shell.runAsAdmin(cmds.joined(separator: "; "))
-        } else {
-            // Kullanıcı düzeyinde de LaunchServices çöp toplamasını (-gc) ve arka plan görev önbelleğini tazele
-            let lsreg = Self.lsregisterPath
-            _ = await Task.detached {
-                _ = Shell.run(lsreg, ["-gc"])
-                _ = Shell.run("/usr/bin/killall", ["BackgroundTaskManagementAgent"])
-                _ = Shell.run("/usr/bin/killall", ["cfprefsd"])
-            }.value
-        }
-
-        // Kaldırılanları listeden düşür
-        var removedCount = 0
-        for app in removable where !FileUtils.exists(app.url) {
-            removedCount += 1
-            apps.removeAll { $0.id == app.id }
-            checkedIDs.remove(app.id)
-            leftoversByApp.removeValue(forKey: app.id)
-            if selectedID == app.id { selectedID = nil }
-        }
-
-        if removedCount == 0 {
-            message = "Kaldırma işlemi tamamlanamadı veya iptal edildi."
-        } else {
-            let modeWord = permanently ? "kökten yok edildi" : "Çöp Kutusu'na taşındı"
-            message = "\(removedCount) uygulama ve \(totalRemovedLeftovers) sistem kalıntısı (\(totalFreed.formattedBytes)) \(modeWord)."
+        var detail: String {
+            let paths = selections.map { "\($0.app.url.path) · \($0.items.count) seçili kalıntı" }.joined(separator: "\n")
+            let scope = reset ? "Uygulama korunacak. Seçili veriler" : "Paketler ve seçili veriler"
+            let action = permanently ? "kalıcı olarak silinecek." : "Çöp Kutusu’na taşınacak. Taşınamayan öğeler atlanacak."
+            return "\(paths)\n\n\(scope) \(action)"
         }
     }
 
-    /// Uygulamayı silmeden yalnızca ilişkili önbellek ve ayar dosyalarını sıfırlar.
-    func resetSelectedLeftovers(for app: AppInfo, permanently: Bool) async {
-        let targets = leftovers(for: app.id).filter(\.selected)
-        guard !targets.isEmpty else { return }
-        working = true
-        SystemMonitor.shared.beginTask("\(app.name) verileri sıfırlanıyor…", gpuAnimated: true)
-        defer {
-            working = false
-            SystemMonitor.shared.endTask("✓ \(app.name) sıfırlandı")
-        }
-
-        await terminateAppAndHelpers(app)
-        if !app.bundleID.isEmpty {
-            let bid = app.bundleID
-            _ = await Task.detached { Shell.run("/usr/bin/defaults", ["delete", bid]) }.value
-        }
-
-        let urls = targets.map(\.url)
-        var failed: [URL] = []
-        if permanently {
-            failed = await Task.detached {
-                var f: [URL] = []
-                for u in urls {
-                    do { try FileManager.default.removeItem(at: u) } catch { f.append(u) }
-                }
-                return f
-            }.value
-        } else {
-            failed = await Task.detached { FileUtils.trash(urls) }.value
-        }
-
-        if !failed.isEmpty {
-            let cmds = failed.map { "/bin/rm -rf \(Shell.quote($0.path))" }
-            _ = Shell.runAsAdmin(cmds.joined(separator: "; "))
-            failed = failed.filter { FileUtils.exists($0) }
-        }
-
-        let movedBytes = targets.filter { !failed.contains($0.url) }.reduce(Int64(0)) { $0 + $1.size }
-        message = "\(app.name) sıfırlandı · \(movedBytes.formattedBytes) veri temizlendi."
-        leftoversByApp.removeValue(forKey: app.id)
-        await ensureLeftoversScanned(for: app)
+    func makePlan(reset: Bool) -> Plan? {
+        let targets = activeTargetApps
+        guard !working, !loading, !targets.isEmpty, !reset || targets.count == 1,
+              targets.allSatisfy({ (reset || !$0.isSIPProtected) && !scanningAppIDs.contains($0.id)
+                  && leftoversByApp[$0.id] != nil && !Self.isSelf($0.url, id: $0.bundleID) }) else { return nil }
+        let selections = targets.map { Selection(app: $0, items: leftovers(for: $0.id).filter(\.selected)) }
+        guard !reset || !selections[0].items.isEmpty else { return nil }
+        return Plan(selections: selections, reset: reset, permanently: permanentDelete)
     }
 
-    private func terminateAppAndHelpers(_ app: AppInfo) async {
-        let allIDs = [app.bundleID] + app.embeddedBundleIDs
-        for bid in allIDs where !bid.isEmpty {
-            for running in NSRunningApplication.runningApplications(withBundleIdentifier: bid) {
-                running.terminate()
-            }
-        }
-        let appPathPrefix = app.url.path + "/"
-        let helperNames = Set(app.privilegedHelpers)
-        await Task.detached {
-            let out = Shell.run("/bin/ps", ["-axo", "pid=,comm="]).output
-            var pids: [Int32] = []
-            for line in out.split(separator: "\n") {
-                let parts = line.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
-                guard parts.count == 2, let pid = Int32(parts[0]) else { continue }
-                let comm = String(parts[1])
-                let base = (comm as NSString).lastPathComponent
-                if comm.hasPrefix(appPathPrefix) || helperNames.contains(base) {
-                    pids.append(pid)
-                    Darwin.kill(pid, SIGTERM)
-                }
-            }
-            if !pids.isEmpty {
-                usleep(500_000)
-                for pid in pids { Darwin.kill(pid, SIGKILL) }
-            }
+    private struct Outcome: Sendable {
+        var removed = Set<String>()
+        var failures: [String] = []
+        var bytes: Int64 = 0
+    }
+
+    func execute(_ plan: Plan) async {
+        guard !working, !plan.selections.isEmpty else { return }
+        working = true
+        message = nil
+        SystemMonitor.shared.beginTask("Kaldırma hedefleri doğrulanıyor…")
+        let outcome = await Task.detached(priority: .userInitiated) {
+            await Self.perform(plan)
         }.value
+
+        let removed = outcome.removed
+        let appCount = apps.filter { removed.contains($0.id) }.count
+        apps.removeAll { removed.contains($0.id) }
+        checkedIDs.subtract(removed)
+        if let selectedID, removed.contains(selectedID) { self.selectedID = checkedApps.first?.id }
+        for selection in plan.selections {
+            let id = selection.app.id
+            if removed.contains(id) {
+                leftoversByApp.removeValue(forKey: id)
+                icons.removeValue(forKey: id)
+            } else {
+                leftoversByApp[id]?.removeAll { removed.contains($0.url.path) }
+            }
+        }
+        let verb = plan.permanently ? "kalıcı silindi" : "Çöp Kutusu’na taşındı"
+        let result = "\(appCount) uygulama ve \(removed.count - appCount) kalıntı (\(outcome.bytes.formattedBytes)) \(verb)."
+        if outcome.failures.isEmpty {
+            message = result
+        } else {
+            message = "⚠️ \(result) Atlanan veya başarısız hedef sayısı \(outcome.failures.count). "
+                + outcome.failures.prefix(4).joined(separator: ", ")
+        }
+        working = false
+        SystemMonitor.shared.endTask(outcome.failures.isEmpty ? "✓ İşlem tamamlandı" : "⚠️ Bazı hedefler korundu")
     }
 
-    // MARK: - Uygulama ve 28 Noktalı Derin Kalıntı Tarayıcısı
+    private struct Entry: Sendable {
+        let target: FileUtils.Target
+        let size: Int64
+        let bootoutDomain: String?
+        let preferenceDomain: String?
+    }
+
+    nonisolated private static func perform(_ plan: Plan) async -> Outcome {
+        var result = Outcome()
+        let installed = findApps()
+        var handled = Set<String>()
+        for selection in plan.selections {
+            let approved = selection.app
+            await SystemMonitor.shared.updateTask("\(approved.name) denetleniyor…")
+            guard let app = installed.first(where: { $0.target == approved.target && $0.bundleID == approved.bundleID }),
+                  (plan.reset || !app.isSIPProtected), !isSelf(app.url, id: app.bundleID),
+                  app.target.isCurrent, await closeApplication(app), app.target.isCurrent,
+                  bundleID(at: app.url) == app.bundleID else {
+                result.failures.append("\(approved.name) (kapanmadı veya paket değişti)")
+                continue
+            }
+            // Yeni bir kurulum veya değişmiş servis dosyası onaylı listeyi genişletemez.
+            let current = findLeftovers(app: app, allInstalledApps: installed, measure: false)
+            let verified = Set(current.map(\.target))
+            var entries: [Entry] = []
+            for item in selection.items {
+                guard verified.contains(item.target), item.target.isCurrent else {
+                    result.failures.append(item.url.path)
+                    continue
+                }
+                let parent = item.url.deletingLastPathComponent()
+                let service = serviceDomain(for: item.target)
+                let domain = item.url.deletingPathExtension().lastPathComponent
+                let preference = parent.path == FileUtils.library.appendingPathComponent("Preferences").path
+                    && item.url.pathExtension == "plist" && ([app.bundleID] + app.embeddedBundleIDs).contains(domain)
+                    && validDomain(domain)
+                entries.append(Entry(target: item.target, size: item.size, bootoutDomain: service,
+                                     preferenceDomain: preference ? domain : nil))
+            }
+            if !plan.reset {
+                entries.append(Entry(target: app.target, size: approved.size ?? 0, bootoutDomain: nil, preferenceDomain: nil))
+            }
+
+            var admin: [Entry] = []
+            func record(_ entry: Entry) {
+                if result.removed.insert(entry.target.url.path).inserted { result.bytes += entry.size }
+            }
+            for entry in entries {
+                let target = entry.target
+                let path = target.url.path
+                guard handled.insert(path).inserted else { continue }
+                guard target.isCurrent, app.target.isCurrent, !isSelf(target.url, id: app.bundleID) else {
+                    result.failures.append(path)
+                    continue
+                }
+                if plan.permanently && canElevate(target) &&
+                    (entry.bootoutDomain != nil || !FileManager.default.isWritableFile(atPath: target.url.deletingLastPathComponent().path)) {
+                    admin.append(entry)
+                    continue
+                }
+                if let domain = entry.bootoutDomain {
+                    guard FileManager.default.isWritableFile(atPath: target.url.deletingLastPathComponent().path),
+                          Shell.run("/bin/launchctl", ["bootout", domain, path]).status == 0 else {
+                        result.failures.append("\(path) (servis durdurulamadı)")
+                        continue
+                    }
+                }
+                do {
+                    if plan.permanently {
+                        if let domain = entry.preferenceDomain, target.isCurrent {
+                            let deleted = Shell.run("/usr/bin/defaults", ["delete", domain])
+                            if deleted.status == 0 && target.confirmedAbsent { record(entry); continue }
+                            guard deleted.status == 0 else { throw POSIXError(.EIO) }
+                        }
+                        try target.remove()
+                    } else {
+                        try target.moveToTrash()
+                    }
+                    record(entry)
+                } catch {
+                    if plan.permanently && canElevate(target) && target.isCurrent {
+                        admin.append(entry)
+                    } else {
+                        result.failures.append(path)
+                    }
+                }
+            }
+
+            if plan.permanently && !admin.isEmpty {
+                let commands = admin.enumerated().compactMap { index, entry -> String? in
+                    guard let command = adminCommand(for: entry) else { return nil }
+                    return "if \(command); then printf 'removed-\(index)\\n'; fi"
+                }
+                var completed = Set<String>()
+                if !commands.isEmpty {
+                    let response = await Shell.runAsAdminAsync(commands.joined(separator: "; "))
+                    if response.ok {
+                        completed = Set(response.output.split(whereSeparator: \.isNewline).map(String.init))
+                    }
+                }
+                for (index, entry) in admin.enumerated() {
+                    if completed.contains("removed-\(index)") && entry.target.confirmedAbsent { record(entry) }
+                    else { result.failures.append(entry.target.url.path) }
+                }
+            }
+            if result.removed.contains(app.id) {
+                _ = Shell.run(lsregisterPath, ["-u", app.url.path])
+            }
+        }
+        return result
+    }
+
+    nonisolated private static func serviceDomain(for target: FileUtils.Target) -> String? {
+        let parent = target.url.deletingLastPathComponent().path
+        guard parent == target.root.path else { return nil }
+        if parent == "/Library/LaunchDaemons" { return "system" }
+        if parent == "/Library/LaunchAgents" || parent == FileUtils.library.appendingPathComponent("LaunchAgents").path {
+            return "gui/\(getuid())"
+        }
+        return nil
+    }
+
+    nonisolated private static func canElevate(_ target: FileUtils.Target) -> Bool {
+        let roots = locations.filter { $0.admin && $0.url.path != "/Users/Shared" }.map(\.url)
+            + applicationRoots.filter { $0.path == "/Applications" }
+        return roots.contains { $0.path == target.root.path && FileUtils.isBelow(target.url, root: $0) }
+    }
+
+    /// Parola isteminden sonra da her bileşeni denetle. Fiziksel üst dizini sabitle ve yalnızca
+    /// bu dizine göre tek bir yaprak adı kullan. Bir hedefin hatası diğerini yetkilendirmez.
+    nonisolated private static func adminCommand(for entry: Entry) -> String? {
+        let t = entry.target
+        let parent = t.url.deletingLastPathComponent()
+        guard canElevate(t), t.isCurrent, !isSelf(t.url, id: ""),
+              t.url.path.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        var commands = ["cd /"]
+        for component in parent.pathComponents.dropFirst() {
+            let child = Shell.quote("./" + component)
+            commands += ["[ ! -L \(child) ]", "cd -P \(child)"]
+        }
+        let name = Shell.quote("./" + t.url.lastPathComponent)
+        let checks = [
+            "[ \"$(/bin/pwd -P)\" = \(Shell.quote(parent.path)) ]",
+            "[ \"$(/usr/bin/stat -f '%d:%i' .)\" = '\(t.parent.dev):\(t.parent.ino)' ]",
+            "[ ! -L \(name) ]",
+            "[ \"$(/usr/bin/stat -f '%d:%i' \(name))\" = '\(t.file.dev):\(t.file.ino)' ]"
+        ]
+        if let domain = entry.bootoutDomain {
+            commands += checks + ["/bin/launchctl bootout \(Shell.quote(domain)) \(name)"]
+        }
+        commands += checks + ["/bin/rm -r \(name)"]
+        return "( " + commands.joined(separator: " && ") + " )"
+    }
+
+    private struct ProcessIdentity: Equatable, Sendable {
+        let pid: pid_t
+        let path: String
+        let seconds: UInt64
+        let microseconds: UInt64
+
+        init?(_ pid: pid_t, inside app: URL) {
+            guard pid > 1, pid != getpid() else { return nil }
+            var info = proc_bsdinfo()
+            let length = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, length) == length,
+                  info.pbi_uid == getuid(), info.pbi_pid == UInt32(pid) else { return nil }
+            var buffer = [CChar](repeating: 0, count: 4096)
+            guard proc_pidpath(pid, &buffer, 4096) > 0, let path = String(validatingUTF8: buffer),
+                  path.hasPrefix(app.path + "/"), path != Bundle.main.executablePath else { return nil }
+            self.pid = pid
+            self.path = path
+            seconds = info.pbi_start_tvsec
+            microseconds = info.pbi_start_tvusec
+        }
+    }
+
+    nonisolated private static func processes(in app: URL) -> [ProcessIdentity]? {
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return nil }
+        var ids = [pid_t](repeating: 0, count: Int(count) + 128)
+        let used = ids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
+        guard used > 0, used < ids.count else { return nil }
+        return ids.prefix(Int(used)).compactMap { ProcessIdentity($0, inside: app) }
+    }
+
+    nonisolated private static func closeApplication(_ app: AppInfo) async -> Bool {
+        guard !isSelf(app.url, id: app.bundleID), let initial = processes(in: app.url) else { return false }
+        let requested = await MainActor.run { () -> Set<pid_t>? in
+            var pids = Set<pid_t>()
+            for running in NSWorkspace.shared.runningApplications where running.bundleURL?.path == app.id {
+                let pid = running.processIdentifier
+                guard pid != getpid(), running.bundleIdentifier == app.bundleID,
+                      let identity = ProcessIdentity(pid, inside: app.url), initial.contains(identity),
+                      running.executableURL?.path == identity.path, running.terminate() else { return nil }
+                pids.insert(pid)
+            }
+            return pids
+        }
+        guard let requested else { return false }
+        // Kaydetme penceresini ve kullanıcı iptalini zorla geçme.
+        for _ in 0..<50 {
+            if !requested.contains(where: { ProcessIdentity($0, inside: app.url) != nil }) { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard let remaining = processes(in: app.url) else { return false }
+        for process in remaining {
+            guard !requested.contains(process.pid), initial.contains(process), app.target.isCurrent,
+                  process.path != app.url.appendingPathComponent("Contents/MacOS/\(app.executableName)").path,
+                  process.pid != getpid(), ProcessIdentity(process.pid, inside: app.url) == process else { return false }
+            if Darwin.kill(process.pid, SIGTERM) != 0 && errno != ESRCH { return false }
+        }
+        for _ in 0..<20 {
+            if !remaining.contains(where: { ProcessIdentity($0.pid, inside: app.url) != nil }) { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return processes(in: app.url)?.isEmpty == true
+    }
+
+    nonisolated private static var applicationRoots: [URL] {
+        [URL(fileURLWithPath: "/Applications"), FileUtils.home.appendingPathComponent("Applications"),
+         URL(fileURLWithPath: "/System/Applications"), URL(fileURLWithPath: "/System/Cryptexes/App/System/Applications")]
+    }
+
+    nonisolated private static var ownIDs: Set<String> {
+        Set(["com.eso.supurgec", Bundle.main.bundleIdentifier?.lowercased()].compactMap { $0 })
+    }
+
+    nonisolated private static func isSelf(_ url: URL, id: String) -> Bool {
+        let own = Bundle.main.bundleURL
+        return url.path == own.path || FileUtils.isBelow(url, root: own) || FileUtils.isBelow(own, root: url)
+            || ownIDs.contains(id.lowercased()) || Bundle.main.executablePath == url.path
+    }
+
+    nonisolated private static func validDomain(_ value: String) -> Bool {
+        value.range(of: #"^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9][A-Za-z0-9-]*)+$"#,
+                    options: .regularExpression) != nil && !value.utf8.contains(0)
+    }
+
+    nonisolated private static func plist(_ url: URL) -> [String: Any]? {
+        guard FileUtils.isPlainPath(url) else { return nil }
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size > 0, info.st_size <= 4 * 1024 * 1024,
+              let data = try? handle.read(upToCount: Int(info.st_size)), data.count == info.st_size else { return nil }
+        return try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+    }
+
+    nonisolated private static func bundleID(at url: URL) -> String? {
+        guard url.pathExtension.lowercased() == "app",
+              let info = plist(url.appendingPathComponent("Contents/Info.plist")),
+              let id = info["CFBundleIdentifier"] as? String, !id.isEmpty else { return nil }
+        return id
+    }
 
     nonisolated static func findApps() -> [AppInfo] {
-        let dirs = [
-            URL(fileURLWithPath: "/Applications"),
-            URL(fileURLWithPath: "/Applications/Utilities"),
-            FileUtils.home.appendingPathComponent("Applications"),
-            URL(fileURLWithPath: "/System/Applications"),
-            URL(fileURLWithPath: "/System/Applications/Utilities"),
-            URL(fileURLWithPath: "/System/Cryptexes/App/System/Applications")
-        ]
-        var seen = Set<String>()
+        var seen = Set<FileUtils.FileInodeKey>()
         var result: [AppInfo] = []
-
-        func add(_ u: URL) {
-            let resolved = u.resolvingSymlinksInPath().path
-            guard u.pathExtension == "app", seen.insert(resolved).inserted else { return }
-            let bundle = Bundle(url: u)
-            let info = bundle?.infoDictionary ?? [:]
-            let bundleID = bundle?.bundleIdentifier ?? ""
-            let executableName = (info["CFBundleExecutable"] as? String)
-                ?? bundle?.executableURL?.lastPathComponent
-                ?? ""
-            let rawDisplay = FileManager.default.displayName(atPath: u.path).replacingOccurrences(of: ".app", with: "")
-            let version = info["CFBundleShortVersionString"] as? String ?? ""
-
-            var helpers = (info["SMPrivilegedExecutables"] as? [String: Any]).map { Array($0.keys) } ?? []
-            let launchSvcDir = u.appendingPathComponent("Contents/Library/LaunchServices")
-            for h in FileUtils.children(of: launchSvcDir) {
-                helpers.append(h.lastPathComponent)
-            }
-
-            var embeddedIDs: [String] = []
-            let loginItemsDir = u.appendingPathComponent("Contents/Library/LoginItems")
-            for li in FileUtils.children(of: loginItemsDir) where li.pathExtension == "app" {
-                if let bid = Bundle(url: li)?.bundleIdentifier, !bid.isEmpty {
-                    embeddedIDs.append(bid)
-                }
-            }
-
-            let inSystemPath = u.path.hasPrefix("/System/")
-            let isApple = inSystemPath || bundleID.hasPrefix("com.apple.")
+        func add(_ url: URL, under root: URL) {
+            guard url.pathExtension.lowercased() == "app", !isSelf(url, id: ""),
+                  let target = try? FileUtils.Target(url, under: root), target.type == S_IFDIR,
+                  seen.insert(target.file).inserted,
+                  let info = plist(url.appendingPathComponent("Contents/Info.plist")),
+                  let id = info["CFBundleIdentifier"] as? String, !id.isEmpty, !isSelf(url, id: id) else { return }
+            let helpers = (info["SMPrivilegedExecutables"] as? [String: Any]).map { Array($0.keys) } ?? []
+            let loginItems = FileUtils.children(of: url.appendingPathComponent("Contents/Library/LoginItems"))
+            let embedded = loginItems.compactMap { bundleID(at: $0) }.filter { !ownIDs.contains($0.lowercased()) }
+            let system = root.path.hasPrefix("/System/")
             result.append(AppInfo(
-                url: u,
-                name: rawDisplay,
-                bundleID: bundleID,
-                executableName: executableName,
-                version: version,
-                privilegedHelpers: Array(Set(helpers)),
-                embeddedBundleIDs: embeddedIDs,
-                isSystem: isApple,
-                isSIPProtected: inSystemPath
+                target: target,
+                name: FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: ""),
+                bundleID: id, executableName: info["CFBundleExecutable"] as? String ?? "",
+                version: info["CFBundleShortVersionString"] as? String ?? "",
+                privilegedHelpers: helpers, embeddedBundleIDs: embedded,
+                isSystem: system || id.hasPrefix("com.apple."), isSIPProtected: system
             ))
         }
-
-        for d in dirs {
-            for u in FileUtils.children(of: d) {
-                if u.pathExtension == "app" { add(u) }
-                else if FileUtils.isDirectory(u) && u.lastPathComponent != "Utilities" {
-                    FileUtils.children(of: u).forEach(add)
+        for root in applicationRoots {
+            for url in FileUtils.children(of: root) {
+                if url.pathExtension.lowercased() == "app" { add(url, under: root) }
+                else if FileUtils.isDirectory(url) {
+                    for child in FileUtils.children(of: url) { add(child, under: root) }
                 }
             }
         }
         return result.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    nonisolated static func findLeftovers(app: AppInfo, allInstalledApps: [AppInfo] = []) -> [LeftoverItem] {
+    nonisolated private static var locations: [(url: URL, kind: String, admin: Bool, allowVendorSubscan: Bool)] {
         let userLib = FileUtils.library
         let sysLib = URL(fileURLWithPath: "/Library")
-
-        let locations: [(url: URL, kind: String, admin: Bool, allowVendorSubscan: Bool)] = [
+        return [
             // Kullanıcı düzeyi (~/Library)
             (userLib.appendingPathComponent("Application Support"), "Uygulama Verisi", false, true),
             (userLib.appendingPathComponent("Caches"), "Önbellek", false, true),
@@ -496,248 +574,154 @@ final class UninstallerModel: ObservableObject {
             // Çöp Kutusu'nda önceden kalmış aynı uygulamaya ait kopyalar (Oturum Açma Öğeleri'nde hayalet kayıt bırakmaması için!)
             (FileUtils.home.appendingPathComponent(".Trash"), "Çöp Kutusu'ndaki Eski Kopya", false, false),
         ]
+    }
 
+    nonisolated static func findLeftovers(app: AppInfo, allInstalledApps: [AppInfo], measure: Bool = true) -> [LeftoverItem] {
+        guard !isSelf(app.url, id: app.bundleID), app.target.isCurrent,
+              bundleID(at: app.url) == app.bundleID else { return [] }
+        let otherApps = allInstalledApps.filter { $0.id != app.id }
+        let otherIDs = Set(otherApps.flatMap { [$0.bundleID] + $0.embeddedBundleIDs + $0.privilegedHelpers }
+            .map { $0.lowercased() }.filter { !$0.isEmpty }).union(ownIDs)
         let bid = app.bundleID.lowercased()
-        let allKnownBundleIDs = Set(([bid] + app.embeddedBundleIDs.map { $0.lowercased() }).filter { $0.count > 5 })
-        let otherBundleIDs = Set(allInstalledApps.filter { $0.id != app.id }.map { $0.bundleID.lowercased() }.filter { !$0.isEmpty })
-        let appPathPrefix = app.url.path.lowercased() + "/"
-        let bundleName = ((app.url.lastPathComponent as NSString).deletingPathExtension).lowercased()
-        let displayName = app.name.lowercased()
-        let execName = app.executableName.lowercased()
-        let normDisplay = normalizeToken(displayName)
-        let normBundleName = normalizeToken(bundleName)
-        let normExec = normalizeToken(execName)
-        let helperIDs = Set(app.privilegedHelpers.map { $0.lowercased() })
+        // Birden fazla kurulu kopyanın ortak dosyaları tek bir kopyaya ait sayılamaz.
+        guard !otherIDs.contains(bid) else { return [] }
+        let known = Set(([app.bundleID] + app.embeddedBundleIDs).filter(validDomain).map { $0.lowercased() })
+            .subtracting(otherIDs)
+        let helpers = Set(app.privilegedHelpers.map { $0.lowercased() }.filter { $0.hasPrefix(bid + ".") })
+        let names = [app.name, app.url.deletingPathExtension().lastPathComponent, app.executableName]
+        let otherNames = Set(otherApps.flatMap { [$0.name, $0.url.deletingPathExtension().lastPathComponent, $0.executableName] }
+            .map { normalizeToken($0.lowercased()) })
+        let generic: Set<String> = ["mail", "notes", "music", "books", "maps", "home", "logs", "apple", "google",
+            "microsoft", "adobe", "jetbrains", "github", "gitlab", "electron", "mozilla", "system", "software",
+            "shared", "data", "cache", "caches", "preferences", "diagnosticreports", "byhost", "retired"]
+        let productNames = Set(names.map { normalizeToken($0.lowercased()) }.filter { $0.count >= 4 })
+            .subtracting(generic).subtracting(otherNames)
+        let parts = bid.split(separator: ".")
+        let vendor = parts.count >= 3 ? normalizeToken(String(parts[1])) : ""
+        let product = parts.count >= 3 ? normalizeToken(String(parts.last ?? "")) : ""
+        let vendorFolders: Set<String> = vendor.count < 3 ? [] : [vendor, vendor + "software", vendor + "inc", vendor + "labs"]
 
-        let bidParts = bid.split(separator: ".").map(String.init)
-        let vendorToken: String? = bidParts.count >= 2 ? bidParts[1] : nil
-        let vendorPrefix: String? = bidParts.count >= 2 ? "\(bidParts[0]).\(bidParts[1])." : nil
-
-        let hasSiblingVendorApp: Bool = {
-            guard let vp = vendorPrefix, let v = vendorToken, v != "apple" else { return true }
-            return allInstalledApps.contains { other in
-                other.id != app.id && other.bundleID.lowercased().hasPrefix(vp)
-            }
-        }()
-
-        let genericWords: Set<String> = [
-            "app", "apps", "mail", "notes", "music", "books", "maps", "news", "home",
-            "clock", "chess", "stocks", "tv", "photos", "preview", "messages", "contacts"
-        ]
-
-        func plistPointsToApp(_ plistURL: URL) -> Bool {
-            guard plistURL.pathExtension.lowercased() == "plist",
-                  let dict = NSDictionary(contentsOf: plistURL) as? [String: Any] else { return false }
-
-            var candidateStrings: [String] = []
-            if let prog = dict["Program"] as? String { candidateStrings.append(prog) }
-            if let args = dict["ProgramArguments"] as? [String] { candidateStrings.append(contentsOf: args) }
-            if let assoc = dict["AssociatedBundleIdentifiers"] as? [String] { candidateStrings.append(contentsOf: assoc) }
-            if let assocSingle = dict["AssociatedBundleIdentifiers"] as? String { candidateStrings.append(assocSingle) }
-
-            for raw in candidateStrings {
-                let low = raw.lowercased()
-                if low.hasPrefix(appPathPrefix) || low == app.url.path.lowercased() {
-                    return true
-                }
-                for kbid in allKnownBundleIDs where low == kbid || low.contains(kbid) {
-                    return true
-                }
-                if !hasSiblingVendorApp, let v = vendorToken, v.count >= 4, v != "apple" {
-                    if low.contains("/application support/\(v)/") || low.contains("/\(v).app/") {
-                        return true
-                    }
-                }
-            }
-            return false
+        func belongsToOther(_ value: String) -> Bool {
+            let lower = value.lowercased()
+            return otherIDs.contains(where: { id in
+                if lower == id { return true }
+                // Ebeveyn kimliği, daha uzun ve doğrulanmış kendi kimliğini engellemesin.
+                if known.contains(where: { $0.hasPrefix(id + ".") && (lower == $0 || lower.hasPrefix($0 + ".")) }) { return false }
+                return lower.hasPrefix(id + ".") || lower.hasPrefix(id + "-") || lower.hasPrefix(id + "_")
+                    || lower.contains("." + id + ".") || lower.hasSuffix("." + id)
+            })
         }
 
-        func diagnosticReportBelongsToApp(fileName: String, fullURL: URL) -> Bool {
-            let lower = fileName.lowercased()
-            var candidateExecs: [String] = []
-            if execName.count >= 2 && !genericWords.contains(execName) {
-                candidateExecs.append(execName)
+        func serviceOwned(_ url: URL) -> Bool {
+            guard url.pathExtension.lowercased() == "plist", let dict = plist(url) else { return false }
+            if let label = dict["Label"] as? String, belongsToOther(label) { return false }
+            let associated = dict["AssociatedBundleIdentifiers"] as? [String]
+                ?? (dict["AssociatedBundleIdentifiers"] as? String).map { [$0] } ?? []
+            let executable = (dict["Program"] as? String) ?? (dict["ProgramArguments"] as? [String])?.first
+            if let executable, otherApps.contains(where: { executable.hasPrefix($0.id + "/") })
+                || executable.hasPrefix(Bundle.main.bundleURL.path + "/") { return false }
+            if !associated.isEmpty {
+                return associated.allSatisfy { known.contains($0.lowercased()) && !belongsToOther($0) }
             }
-            if displayName.count >= 3 && !genericWords.contains(displayName) {
-                candidateExecs.append(displayName)
-            }
-            if bundleName.count >= 3 && !genericWords.contains(bundleName) {
-                candidateExecs.append(bundleName)
-            }
-
-            let prefixMatched = candidateExecs.contains { ex in
-                lower.hasPrefix(ex + "_") || lower.hasPrefix(ex + "-") || lower.hasPrefix(ex + ".")
-            }
-            guard prefixMatched else { return false }
-
-            // Rapor dosyası okunabiliyorsa içindeki procPath / bundleID ile kesin doğrulama yap;
-            // çok kısa executable adlarında (<= 3 karakter) başka bir uygulamayla çakışmayı önle.
-            if let handle = try? FileHandle(forReadingFrom: fullURL) {
-                let data = (try? handle.read(upToCount: 4096)) ?? Data()
-                try? handle.close()
-                if !data.isEmpty, let head = String(data: data, encoding: .utf8)?.lowercased() {
-                    if head.contains(app.url.path.lowercased()) || (!bid.isEmpty && head.contains(bid)) {
-                        return true
-                    }
-                    if head.contains("\"procpath\"") || head.contains("path:") {
-                        return false
-                    }
-                }
-            }
-            return true
+            guard let executable, executable.hasPrefix(app.id + "/"), !executable.utf8.contains(0) else { return false }
+            let actual = URL(fileURLWithPath: executable).resolvingSymlinksInPath()
+            return FileUtils.isBelow(actual, root: app.url) && FileManager.default.isExecutableFile(atPath: actual.path)
+                && (try? FileUtils.Target(actual, under: app.url))?.type == S_IFREG
         }
 
-        func matchesCandidate(fileName: String, fullURL: URL, isLaunchPlistDir: Bool, isDiagnosticDir: Bool) -> Bool {
-            let lower = fileName.lowercased()
-            let stem = (lower as NSString).deletingPathExtension
-            let normStem = normalizeToken(stem)
-
-            if isDiagnosticDir && diagnosticReportBelongsToApp(fileName: fileName, fullURL: fullURL) {
-                return true
+        func reportOwned(_ url: URL) -> Bool {
+            guard ["ips", "crash", "hang", "spin"].contains(url.pathExtension.lowercased()),
+                  let handle = try? FileHandle(forReadingFrom: url) else { return false }
+            defer { try? handle.close() }
+            guard let data = try? handle.read(upToCount: 8192) else { return false }
+            let lines = String(decoding: data, as: UTF8.self).split(separator: "\n")
+            if let head = lines.first, let json = try? JSONSerialization.jsonObject(with: Data(head.utf8)) as? [String: Any],
+               let id = json["bundleID"] as? String { return known.contains(id.lowercased()) }
+            return lines.contains { line in
+                guard line.hasPrefix("Identifier:") else { return false }
+                return known.contains(line.dropFirst(11).trimmingCharacters(in: .whitespaces).lowercased())
             }
-
-            if isLaunchPlistDir && plistPointsToApp(fullURL) {
-                return true
-            }
-
-            if helperIDs.contains(lower) || helperIDs.contains(stem) {
-                return true
-            }
-
-            for kbid in allKnownBundleIDs {
-                if stem == kbid || lower == kbid
-                    || lower.hasPrefix(kbid + ".")
-                    || lower.hasPrefix(kbid + "_")
-                    || lower.hasPrefix(kbid + "-")
-                    || stem.hasSuffix("." + kbid) {
-                    return true
-                }
-                if kbid.split(separator: ".").count >= 3 && lower.contains("." + kbid) {
-                    return true
-                }
-            }
-
-            if !hasSiblingVendorApp, let vp = vendorPrefix, let v = vendorToken, v.count >= 5, v != "apple" {
-                if lower.hasPrefix(vp) {
-                    return true
-                }
-            }
-
-            for candidate in Set([normDisplay, normBundleName, normExec]) where candidate.count >= 4 && !genericWords.contains(candidate) {
-                if normStem == candidate {
-                    return true
-                }
-                if candidate.count >= 6 {
-                    if lower.hasPrefix(displayName + "_") ||
-                        lower.hasPrefix(displayName + "-") ||
-                        lower.hasPrefix(displayName + " ") ||
-                        lower.hasPrefix(bundleName + "_") ||
-                        lower.hasPrefix(bundleName + "-") ||
-                        lower.hasPrefix(bundleName + ".app-") ||
-                        (execName.count >= 4 && (lower.hasPrefix(execName + "_") || lower.hasPrefix(execName + "-"))) {
-                        return true
-                    }
-                    // Ters alan adı + uygulama adı kalıbı (örn. com.softdeluxe.Free Download Manager.plist)
-                    if !otherBundleIDs.contains(stem) {
-                        let dotSegments = stem.split(separator: ".").dropFirst()
-                        if dotSegments.contains(where: { normalizeToken(String($0)) == candidate }) {
-                            return true
-                        }
-                    }
-                }
-            }
-
-            return false
         }
 
-        var seenPaths = Set<String>()
         var found: [LeftoverItem] = []
-
-        func appendItem(_ u: URL, kind: String, admin: Bool) {
-            let p = u.path
-            guard seenPaths.insert(p).inserted else { return }
-            let writable = FileManager.default.isWritableFile(atPath: u.deletingLastPathComponent().path)
-            found.append(LeftoverItem(
-                url: u,
-                size: max(FileUtils.size(of: u), 1),
-                kind: kind,
-                requiresAdmin: admin || !writable,
-                selected: true
-            ))
+        var seen = Set<String>()
+        func append(_ target: FileUtils.Target, kind: String, admin: Bool, selected: Bool) {
+            let url = target.url
+            guard seen.insert(url.path).inserted, !isSelf(url, id: ""), !belongsToOther(url.lastPathComponent),
+                  target.isCurrent else { return }
+            let writable = FileManager.default.isWritableFile(atPath: url.deletingLastPathComponent().path)
+            found.append(LeftoverItem(target: target, size: measure ? FileUtils.size(of: url) : 0, kind: kind,
+                                      requiresAdmin: admin || !writable, selected: selected))
         }
 
         for loc in locations {
-            let isLaunchDir = loc.url.path.hasSuffix("/LaunchAgents") || loc.url.path.hasSuffix("/LaunchDaemons")
-            let isDiagnosticDir = loc.url.path.hasSuffix("/DiagnosticReports")
-            for child in FileUtils.children(of: loc.url) {
-                let name = child.lastPathComponent
-                if name == ".DS_Store" || name == ".localized" { continue }
-
-                if matchesCandidate(fileName: name, fullURL: child, isLaunchPlistDir: isLaunchDir, isDiagnosticDir: isDiagnosticDir) {
-                    appendItem(child, kind: loc.kind, admin: loc.admin)
-                    continue
+            let directory = loc.url.lastPathComponent
+            let diagnostic = directory == "DiagnosticReports"
+            let service = directory == "LaunchAgents" || directory == "LaunchDaemons"
+            let preference = directory == "Preferences" || directory == "ByHost"
+            func consider(_ url: URL, nested: Bool = false) {
+                let name = url.lastPathComponent
+                let lower = name.lowercased()
+                guard !name.hasPrefix("."), !belongsToOther(lower), !isSelf(url, id: ""),
+                      let target = try? FileUtils.Target(url, under: loc.url),
+                      target.type == S_IFDIR || target.type == S_IFREG else { return }
+                let folder = target.type == S_IFDIR
+                let normalized = normalizeToken(lower.replacingOccurrences(of: ".localized", with: ""))
+                func add(_ selected: Bool) {
+                    append(target, kind: loc.kind, admin: loc.admin, selected: selected)
                 }
-
-                // DiagnosticReports/Retired alt klasöründeki eski çökme raporlarını da tara
-                if isDiagnosticDir && name == "Retired" && FileUtils.isDirectory(child) {
-                    for retiredChild in FileUtils.children(of: child) {
-                        let rName = retiredChild.lastPathComponent
-                        if matchesCandidate(fileName: rName, fullURL: retiredChild, isLaunchPlistDir: false, isDiagnosticDir: true) {
-                            appendItem(retiredChild, kind: loc.kind, admin: loc.admin)
-                        }
-                    }
-                    continue
-                }
-
-                if loc.allowVendorSubscan, let vendor = vendorToken, vendor.count >= 4, vendor != "apple",
-                   FileUtils.isDirectory(child) {
-                    let normFolder = normalizeToken(name.lowercased().replacingOccurrences(of: ".localized", with: ""))
-                    if normFolder == vendor || normFolder == vendor + "software" || normFolder.hasPrefix(vendor) {
-                        if !hasSiblingVendorApp && (normFolder == vendor || normDisplay.hasPrefix(vendor)) {
-                            appendItem(child, kind: loc.kind, admin: loc.admin)
-                            continue
-                        }
-                        let subChildren = FileUtils.children(of: child).filter {
-                            $0.lastPathComponent != ".DS_Store" && $0.lastPathComponent != ".localized"
-                        }
-                        let matchingSubs = subChildren.filter { sub in
-                            let subLow = sub.lastPathComponent.lowercased()
-                            let subNorm = normalizeToken((subLow as NSString).deletingPathExtension)
-                            if matchesCandidate(fileName: sub.lastPathComponent, fullURL: sub, isLaunchPlistDir: false, isDiagnosticDir: false) { return true }
-                            if let prod = bidParts.last, prod.count >= 4 && !genericWords.contains(prod) {
-                                if subNorm == normalizeToken(prod) || subNorm == normDisplay { return true }
-                            }
-                            return false
-                        }
-                        if !matchingSubs.isEmpty {
-                            if matchingSubs.count == subChildren.count {
-                                appendItem(child, kind: loc.kind, admin: loc.admin)
-                            } else {
-                                for sub in matchingSubs {
-                                    appendItem(sub, kind: loc.kind, admin: loc.admin)
-                                }
-                            }
-                        }
-                    }
+                if directory == ".Trash" {
+                    guard folder, url.pathExtension.lowercased() == "app", bundleID(at: url) == app.bundleID,
+                          let info = plist(url.appendingPathComponent("Contents/Info.plist")),
+                          info["CFBundlePackageType"] as? String == "APPL" else { return }
+                    add(false)
+                } else if directory == "Shared" {
+                    if folder && known.contains(lower) { add(false) }
+                } else if service {
+                    if !folder && serviceOwned(url) { add(true) }
+                } else if diagnostic {
+                    if !nested && folder && name == "Retired" {
+                        for sub in FileUtils.children(of: url) { consider(sub, nested: true) }
+                    } else if !folder && reportOwned(url) { add(true) }
+                } else if preference {
+                    guard !folder, url.pathExtension == "plist" else { return }
+                    let domain = url.deletingPathExtension().lastPathComponent.lowercased()
+                    if directory == "ByHost" {
+                        let stem = (domain as NSString).deletingPathExtension
+                        if known.contains(stem), UUID(uuidString: (domain as NSString).pathExtension) != nil { add(false) }
+                    } else if known.contains(domain) { add(false) }
+                } else if directory == "PrivilegedHelperTools" {
+                    if !folder && helpers.contains(lower) { add(false) }
+                } else if directory == "receipts" {
+                    if !folder && ["plist", "bom"].contains(url.pathExtension),
+                       known.contains(url.deletingPathExtension().lastPathComponent.lowercased()) { add(false) }
+                } else if directory == "Group Containers" {
+                    if folder && known.contains(where: { lower == $0 || lower.hasSuffix("." + $0) }) { add(false) }
+                } else if !nested && loc.allowVendorSubscan && folder && vendorFolders.contains(normalized) {
+                    // Üretici dizininin tamamını hiçbir durumda hedef yapma.
+                    for sub in FileUtils.children(of: url) where FileUtils.isDirectory(sub) { consider(sub, nested: true) }
+                } else if known.contains(lower) || known.contains(where: {
+                    ["savedstate", "binarycookies", "log", "shipit", "kext"].contains(url.pathExtension.lowercased())
+                        && lower == $0 + "." + url.pathExtension.lowercased()
+                }) {
+                    add(true)
+                } else if folder && loc.allowVendorSubscan && (productNames.contains(normalized)
+                    || (nested && product.count >= 4 && normalized == product && !otherNames.contains(product) && !generic.contains(product))) {
+                    add(false)
                 }
             }
+            for child in FileUtils.children(of: loc.url) { consider(child) }
         }
 
-        // Ev dizinindeki gizli nokta klasörleri (örn. ~/.cloudflare-warp, ~/.cursor, ~/.bluestacks)
-        let protectedDotFolders: Set<String> = [
-            ".trash", ".ssh", ".gnupg", ".gitconfig", ".zshrc", ".zprofile", ".bashrc",
-            ".bash_profile", ".config", ".local", ".cache", ".npm", ".gradle", ".cargo",
-            ".rustup", ".pyenv", ".nvm", ".bun", ".gemini", ".claude", ".docker"
-        ]
-        for child in FileUtils.children(of: FileUtils.home) {
-            let n = child.lastPathComponent.lowercased()
-            guard n.hasPrefix("."), !protectedDotFolders.contains(n), n.count >= 5 else { continue }
-            let normDot = normalizeToken(String(n.dropFirst()))
-            if normDisplay.count >= 5 && !genericWords.contains(normDisplay) && normDot == normDisplay {
-                appendItem(child, kind: "Gizli Ev Klasörü (~/)", admin: false)
-            }
+        let protectedDots: Set<String> = [".trash", ".ssh", ".gnupg", ".config", ".local", ".cache", ".npm",
+                                          ".gradle", ".cargo", ".rustup", ".pyenv", ".nvm", ".bun", ".gemini", ".claude", ".docker"]
+        for url in FileUtils.children(of: FileUtils.home) {
+            let name = url.lastPathComponent.lowercased()
+            guard name.hasPrefix("."), name.count >= 5, !protectedDots.contains(name),
+                  productNames.contains(normalizeToken(String(name.dropFirst()))),
+                  let target = try? FileUtils.Target(url, under: FileUtils.home), target.type == S_IFDIR else { continue }
+            append(target, kind: "Gizli Ev Klasörü (~/)", admin: false, selected: false)
         }
-
         return found.sorted { $0.size > $1.size }
     }
 

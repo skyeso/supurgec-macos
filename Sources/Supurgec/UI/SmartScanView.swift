@@ -97,13 +97,13 @@ struct SmartScanView: View {
                     tint: Theme.dangerRed,
                     state: model.cleanupState,
                     headline: model.cleanupState == .finished
-                        ? (model.junkScanner.selectedSize > 0 ? model.junkScanner.selectedSize.formattedBytes : "Temiz")
+                        ? (model.junkScanner.selectedSize > 0 ? model.junkScanner.selectedSize.formattedBytes : (model.junkScanner.scanFailures.isEmpty ? "Temiz" : "Kısmi tarama"))
                         : "Taranıyor…",
                     caption: model.cleanupState == .finished
-                        ? (model.junkScanner.selectedSize > 0 ? "Gereksiz önbellek ve günlük dosyaları bulundu" : "Silinecek çöp bulunamadı")
+                        ? (model.junkScanner.selectedSize > 0 ? "Gereksiz önbellek ve günlük dosyaları bulundu" : (model.junkScanner.scanFailures.isEmpty ? "Silinecek çöp bulunamadı" : "Bazı dizinler okunamadı"))
                         : (model.junkScanner.currentPath.isEmpty ? "Dosyalar analiz ediliyor" : model.junkScanner.currentPath),
                     toggle: model.phase == .results && model.junkScanner.selectedSize > 0 ? $model.runCleanJunk : nil,
-                    linkTitle: model.cleanupState == .finished ? "Sistem Çöpü'nü İncele" : nil,
+                    linkTitle: model.cleanupState == .finished ? "Sistem Çöpü'ne Git" : nil,
                     onLink: { onNavigate(.systemJunk) }
                 )
 
@@ -115,9 +115,11 @@ struct SmartScanView: View {
                     headline: model.speedState == .finished
                         ? (model.hasPasswordlessHelper ? "4 Hız Görevi" : "2 Hız Görevi")
                         : (model.speedState == .active ? "Kontrol…" : "Bekliyor"),
-                    caption: model.hasPasswordlessHelper
-                        ? "RAM boşaltma, DNS sıfırlama, Quick Look ve Launch Services yenileme"
-                        : "Quick Look ve Launch Services önbelleklerini tazeler",
+                    caption: !model.speedDiagnosticSummary.isEmpty
+                        ? model.speedDiagnosticSummary
+                        : (model.hasPasswordlessHelper
+                            ? "RAM boşaltma, DNS sıfırlama, Quick Look ve Launch Services yenileme"
+                            : "Quick Look ve Launch Services önbelleklerini tazeler"),
                     toggle: model.phase == .results ? $model.runFlushDNSAndCache : nil,
                     linkTitle: model.speedState == .finished ? "Tüm Bakım Görevleri" : nil,
                     onLink: { onNavigate(.maintenance) }
@@ -157,7 +159,7 @@ struct SmartScanView: View {
     }
 
     private var topProcessSummary: String {
-        if let top = model.optimization.processes.first {
+        if let top = model.optimization.processes.max(by: { $0.cpu < $1.cpu }) {
             return String(format: "En yoğun süreç: %@ (%%%.0f CPU)", top.name, top.cpu)
         }
         return "Başlangıç servisleri ve süreçler denetlendi"
@@ -237,13 +239,13 @@ struct SmartScanView: View {
     private var doneContent: some View {
         VStack(spacing: 20) {
             HeroMedallion(
-                symbol: "checkmark.seal.fill",
+                symbol: model.junkScanner.skippedNotice == nil ? "checkmark.seal.fill" : "exclamationmark.triangle.fill",
                 colors: colors,
                 size: 186
             )
 
             VStack(spacing: 8) {
-                Text("Mac'iniz Tertemiz ve Hazır!")
+                Text(model.junkScanner.skippedNotice == nil ? "Akıllı Bakım Tamamlandı" : "Bazı Öğeler Atlandı")
                     .font(.system(size: 29, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
 
@@ -255,6 +257,9 @@ struct SmartScanView: View {
                 }
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(Theme.subtleText)
+                if let warning = model.junkScanner.skippedNotice {
+                    Text(warning).font(.caption).foregroundStyle(Theme.warningAmber).textSelection(.enabled)
+                }
             }
         }
     }

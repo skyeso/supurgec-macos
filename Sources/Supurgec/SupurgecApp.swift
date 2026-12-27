@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private let popover = NSPopover()
     private var mainWindow: NSWindow?
     private var cancellables = Set<AnyCancellable>()
+    private var isPrimaryInstance = false
 
     /// Hem --background argümanını hem de macOS'un oturum açılışında gönderdiği
     /// resmi keyAELaunchedAsLogInItem ('lgit') AppleEvent bayrağını algılar.
@@ -38,7 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         if !runsAsParallelTest, let bundleID = Bundle.main.bundleIdentifier {
             let me = ProcessInfo.processInfo.processIdentifier
             let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-                .filter { $0.processIdentifier != me }
+                .filter { $0.processIdentifier > 0 && $0.processIdentifier != me && !$0.isTerminated }
             if let existing = others.first {
                 if !launchedSilentlyInBackground {
                     DistributedNotificationCenter.default().postNotificationName(
@@ -54,6 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             }
         }
 
+        isPrimaryInstance = true
+
         DistributedNotificationCenter.default().addObserver(
             self,
             selector: #selector(handleExternalShowRequest(_:)),
@@ -64,11 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         setupMainMenu()
 
         if !runsAsParallelTest {
-            LaunchAtLoginService.removeLegacyPlistIfPresent()
-            if UserDefaults.standard.object(forKey: "login.sm.initialized") == nil {
-                UserDefaults.standard.set(true, forKey: "login.sm.initialized")
-                LaunchAtLoginService.setEnabled(true)
-            }
+            LaunchAtLoginService.initializeIfNeeded()
         }
 
         setupStatusBarItem()
@@ -86,6 +85,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    private var awaitingFanRestore = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard isPrimaryInstance else { return .terminateNow }
+        guard !awaitingFanRestore else { return .terminateLater }
+        awaitingFanRestore = true
+        let force = SystemMonitor.shared.stopFanCommandsForExit()
+        let restore = Task {
+            let ok = await Shell.restoreAutomaticFans(force: force)
+            guard !Task.isCancelled else { return }
+            if !ok { NSLog("Süpürgeç: Kapanışta otomatik fan kontrolü doğrulanamadı.") }
+            finishTermination(sender)
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            guard awaitingFanRestore else { return }
+            restore.cancel()
+            NSLog("Süpürgeç: Fan dönüşü kapanış süresini aştı.")
+            finishTermination(sender)
+        }
+        return .terminateLater
+    }
+
+    private func finishTermination(_ sender: NSApplication) {
+        guard awaitingFanRestore else { return }
+        awaitingFanRestore = false
+        sender.reply(toApplicationShouldTerminate: true)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -197,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         window.backgroundColor = NSColor(red: 18 / 255, green: 18 / 255, blue: 21 / 255, alpha: 0.95)
     }
 
-    // MARK: - Kişiselleştirilebilir ve Sabit Genişlikli Menü Çubuğu Öğesi
+    // MARK: - Kişiselleştirilebilir Menü Çubuğu Öğesi
 
     private func setupStatusBarItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -205,7 +233,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
 
         if let button = item.button {
             button.alignment = .center
-            button.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            button.font = MenuBarSettings.metricFont
+            button.imageHugsTitle = true
             button.target = self
             button.action = #selector(togglePopover(_:))
         }
@@ -229,6 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 DispatchQueue.main.async {
+                    SystemMonitor.shared.applyRefreshIntervalChange()
                     SystemMonitor.shared.updateFull()
                     self?.refreshStatusBarAppearance()
                 }
@@ -237,26 +267,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     private func refreshStatusBarAppearance() {
-        guard let item = statusItem, let button = item.button else { return }
+        guard let button = statusItem?.button else { return }
         let settings = MenuBarSettings.shared
 
         if let symbol = settings.iconChoice.symbolName,
            let img = NSImage(systemSymbolName: symbol, accessibilityDescription: "Süpürgeç") {
             img.isTemplate = true
             button.image = img
-            button.imagePosition = settings.maxSampleTitle.isEmpty ? .imageOnly : .imageLeading
         } else {
             button.image = nil
-            button.imagePosition = .noImage
         }
 
-        item.length = settings.fixedBarWidth(for: settings.maxSampleTitle)
-        button.title = settings.formattedTitle(monitor: SystemMonitor.shared)
+        refreshStatusBarTextOnly()
+        button.imagePosition = button.image == nil ? .noImage : (button.title.isEmpty ? .imageOnly : .imageLeading)
     }
 
     private func refreshStatusBarTextOnly() {
         guard let button = statusItem?.button else { return }
-        button.title = MenuBarSettings.shared.formattedTitle(monitor: SystemMonitor.shared)
+        let title = MenuBarSettings.shared.attributedTitle(
+            monitor: SystemMonitor.shared, font: button.font ?? MenuBarSettings.metricFont,
+            hasIcon: button.image != nil
+        )
+        if !button.attributedTitle.isEqual(to: title) { button.attributedTitle = title }
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
@@ -291,6 +323,7 @@ enum SupurgecMain {
         if let exitCode = SMCBridge.handleCLIArgumentsIfPresent(CommandLine.arguments) {
             exit(exitCode)
         }
+        guard geteuid() != 0, getuid() != 0 else { exit(64) }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

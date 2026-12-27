@@ -3,7 +3,6 @@ import AppKit
 
 struct FanControlView: View {
     @ObservedObject var monitor = SystemMonitor.shared
-    @ObservedObject var fanService = FanThermalService.shared
     var onNavigate: (NavModule) -> Void
 
     @ViewState private var selectedCategory: ThermalSensorCategory? = nil
@@ -61,28 +60,24 @@ struct FanControlView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             monitor.readThermalAndFans()
-            syncSlidersWithFans(force: fanService.isManualMode)
+            syncSlidersWithFans()
         }
-        .onChange(of: monitor.fans.count) { _, _ in
-            syncSlidersWithFans(force: fanService.isManualMode)
+        .onChange(of: monitor.fans.map(\.targetRPM)) { _, _ in
+            if !monitor.isApplyingFanControl { syncSlidersWithFans() }
         }
-        .onChange(of: fanService.activeProfile) { _, newProfile in
-            if newProfile != .custom {
-                syncSlidersWithFans(force: true)
-            }
+        .onChange(of: monitor.isApplyingFanControl) { _, busy in
+            if !busy { syncSlidersWithFans() }
+        }
+        .onChange(of: monitor.manualFanControlBlocked) { _, blocked in
+            if blocked { editingFanID = nil; editedRPM = nil; syncSlidersWithFans() }
         }
     }
 
-    private func syncSlidersWithFans(force: Bool = false) {
+    private func syncSlidersWithFans() {
         isSyncingUI = true
         defer { isSyncingUI = false }
-        for f in monitor.fans {
-            if force || sliderRPMs[f.id] == nil {
-                let initial = fanService.isManualMode
-                    ? fanService.effectiveTargetRPM(for: f)
-                    : (f.targetRPM >= f.minRPM ? f.targetRPM : max(f.minRPM, f.actualRPM))
-                sliderRPMs[f.id] = min(max(initial, f.minRPM), f.maxRPM)
-            }
+        for fan in monitor.fans where editingFanID != fan.id {
+            sliderRPMs[fan.id] = min(max(fan.targetRPM, fan.minRPM), fan.maxRPM)
         }
     }
 
@@ -145,42 +140,49 @@ struct FanControlView: View {
     // MARK: - 1. Üst Termal Özet Kartları (CPU / GPU / SSD / Batarya)
 
     private var thermalSummaryRow: some View {
-        HStack(spacing: 12) {
+        let gpuSensorCount = monitor.thermalSensors.filter { $0.category == .gpu }.count
+        return HStack(spacing: 12) {
             thermalGaugeCard(
                 title: "İşlemci (CPU) Ort.",
                 celsius: monitor.cpuTemperature,
-                subtitle: String(format: "En sıcak çekirdek: %.0f°C", monitor.cpuMaxTemperature),
+                subtitle: monitor.cpuMaxTemperature.map { String(format: "En sıcak çekirdek: %.0f°C", $0) } ?? "Sensör okunamadı",
                 icon: "cpu.fill",
                 tint: ThermalSensorCategory.cpu.semanticTint
             )
             thermalGaugeCard(
                 title: "Grafik (GPU) Ort.",
                 celsius: monitor.gpuTemperature,
-                subtitle: "\(monitor.thermalSensors.filter { $0.category == .gpu }.count) aktif grafik sensörü",
+                subtitle: gpuSensorCount > 0 ? "\(gpuSensorCount) aktif grafik sensörü" : "Sensör okunamadı",
                 icon: "sparkles.tv.fill",
                 tint: ThermalSensorCategory.gpu.semanticTint
             )
             thermalGaugeCard(
                 title: "NVMe SSD Depolama",
                 celsius: monitor.ssdTemperature,
-                subtitle: "NAND flash kontrolcüsü",
+                subtitle: monitor.ssdTemperature != nil ? "NAND flash kontrolcüsü" : "Sensör okunamadı",
                 icon: "internaldrive.fill",
                 tint: ThermalSensorCategory.storage.semanticTint
             )
             thermalGaugeCard(
                 title: "Batarya & Güç",
                 celsius: monitor.batteryTemperature,
-                subtitle: "Pil hücreleri & güç devresi",
+                subtitle: monitor.batteryTemperature != nil ? "Pil hücreleri & güç devresi" : "Pil / sensör yok",
                 icon: "battery.100percent.bolt",
                 tint: ThermalSensorCategory.battery.semanticTint
             )
         }
     }
 
-    private func thermalGaugeCard(title: String, celsius: Double, subtitle: String, icon: String, tint: Color) -> some View {
-        let ratio = min(max((celsius - 20.0) / 85.0, 0.05), 1.0)
-        let badgeColor: Color = celsius >= 88 ? Theme.dangerRed : (celsius >= 72 ? Theme.warningAmber : Theme.successGreen)
-        let badgeText: String = celsius >= 88 ? "Sıcak" : (celsius >= 72 ? "Yüksek" : "İdeal")
+    private func thermalGaugeCard(title: String, celsius: Double?, subtitle: String, icon: String, tint: Color) -> some View {
+        let ratio: Double = celsius.map { min(max(($0 - 20.0) / 85.0, 0.05), 1.0) } ?? 0.0
+        let badgeColor: Color = {
+            guard let c = celsius else { return Theme.faintText }
+            return c >= 88 ? Theme.dangerRed : (c >= 72 ? Theme.warningAmber : Theme.successGreen)
+        }()
+        let badgeText: String = {
+            guard let c = celsius else { return "—" }
+            return c >= 88 ? "Sıcak" : (c >= 72 ? "Yüksek" : "İdeal")
+        }()
 
         return GlassCard(padding: 15) {
             VStack(alignment: .leading, spacing: 10) {
@@ -198,13 +200,19 @@ struct FanControlView: View {
                 }
 
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text(String(format: "%.1f", celsius))
-                        .font(.system(size: 28, weight: .bold, design: .rounded))
-                        .foregroundStyle(Theme.primaryText)
-                        .monospacedDigit()
-                    Text("°C")
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .foregroundStyle(Theme.subtleText)
+                    if let c = celsius {
+                        Text(String(format: "%.1f", c))
+                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .foregroundStyle(Theme.primaryText)
+                            .monospacedDigit()
+                        Text("°C")
+                            .font(.system(size: 15, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Theme.subtleText)
+                    } else {
+                        Text("—")
+                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .foregroundStyle(Theme.subtleText)
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 5) {
@@ -295,10 +303,10 @@ struct FanControlView: View {
                             .font(.system(size: 24))
                             .foregroundStyle(Theme.subtleText)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Fiziksel Fan Algılanmadı (Fansız Mac veya Pasif Soğutma)")
+                            Text("Fan verisi alınamadı")
                                 .font(.system(size: 13.5, weight: .bold))
                                 .foregroundStyle(.white)
-                            Text("Bu Mac modelinde AppleSMC üzerinde aktif fan kaydı (FNum) bulunamadı. Tüm CPU/GPU termal sensörlerini aşağıdan canlı izleyebilirsiniz.")
+                            Text("Bu Mac fansız olabilir veya AppleSMC fan değerleri okunamamış olabilir.")
                                 .font(.system(size: 12))
                                 .foregroundStyle(Theme.subtleText)
                         }
@@ -345,23 +353,9 @@ struct FanControlView: View {
     }
 
     private func presetButton(_ preset: FanControlPreset) -> some View {
-        let selected = fanService.activeProfile == preset
+        let selected = monitor.activeFanPreset == preset
         let hovered = hoveredPreset == preset
         return Button {
-            isSyncingUI = true
-            for f in monitor.fans {
-                switch preset {
-                case .auto, .silent:
-                    sliderRPMs[f.id] = f.minRPM
-                case .balanced:
-                    sliderRPMs[f.id] = ((f.minRPM + (f.maxRPM - f.minRPM) * 0.50) / 50.0).rounded() * 50.0
-                case .turbo:
-                    sliderRPMs[f.id] = f.maxRPM
-                case .custom:
-                    break
-                }
-            }
-            isSyncingUI = false
             monitor.applyFanPreset(preset)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
@@ -407,7 +401,7 @@ struct FanControlView: View {
         .onHover { h in
             hoveredPreset = h ? preset : (hoveredPreset == preset ? nil : hoveredPreset)
         }
-        .disabled(monitor.fans.isEmpty)
+        .disabled(preset != .auto && (monitor.fans.isEmpty || monitor.manualFanControlBlocked))
     }
 
     private func fanRowCard(_ fan: FanReading) -> some View {
@@ -417,6 +411,7 @@ struct FanControlView: View {
         return VStack(alignment: .leading, spacing: 14) {
             fanHeaderRow(fan, isSpinning: isSpinning)
             fanControlSection(fan, currentSliderVal: currentSliderVal)
+                .disabled(monitor.manualFanControlBlocked)
         }
         .padding(16)
         .background(
@@ -444,9 +439,9 @@ struct FanControlView: View {
 
                     HStack(spacing: 4) {
                         Circle()
-                            .fill(fanService.isManualMode ? Theme.warningAmber : Theme.successGreen)
+                            .fill(fan.isManualMode ? Theme.warningAmber : Theme.successGreen)
                             .frame(width: 5.5, height: 5.5)
-                        Text(fanService.isManualMode ? "MANUEL KONTROL" : "OTOMATİK (macOS)")
+                        Text(fan.isManualMode ? "MANUEL KONTROL" : "OTOMATİK (macOS)")
                             .font(.system(size: 10, weight: .semibold, design: .rounded))
                             .foregroundStyle(Theme.subtleText)
                     }
@@ -459,8 +454,7 @@ struct FanControlView: View {
                     )
                 }
 
-                let displayTarget = fanService.isManualMode ? fanService.effectiveTargetRPM(for: fan) : fan.targetRPM
-                Text(String(format: "Minimum: %.0f RPM  ·  Maksimum: %.0f RPM  ·  Hedef: %.0f RPM", fan.minRPM, fan.maxRPM, displayTarget))
+                Text(String(format: "Minimum: %.0f RPM  ·  Maksimum: %.0f RPM  ·  Hedef: %.0f RPM", fan.minRPM, fan.maxRPM, fan.targetRPM))
                     .font(.system(size: 11.5, weight: .medium, design: .rounded))
                     .foregroundStyle(Theme.subtleText)
                     .monospacedDigit()
@@ -516,9 +510,8 @@ struct FanControlView: View {
 
     private func percentButton(_ fan: FanReading, label: String, pct: Double) -> some View {
         let rawTarget = fan.minRPM + (fan.maxRPM - fan.minRPM) * pct
-        let target: Double = (pct == 0.0) ? fan.minRPM : ((pct == 1.0) ? fan.maxRPM : (rawTarget / 50.0).rounded() * 50.0)
-        let effectiveTarget = fanService.effectiveTargetRPM(for: fan)
-        let isCurrentTarget = fanService.isManualMode && abs(effectiveTarget - target) < 65
+        let target = min(fan.maxRPM, max(fan.minRPM, pct == 0 || pct == 1 ? rawTarget : (rawTarget / 50).rounded() * 50))
+        let isCurrentTarget = fan.isManualMode && abs(fan.targetRPM - target) < 1
         return Button {
             isSyncingUI = true
             sliderRPMs[fan.id] = target
@@ -558,7 +551,7 @@ struct FanControlView: View {
                         monitor.setCustomFanRPMDebounced(fanIndex: fan.id, rpm: clamped)
                     }
                 ),
-                in: fan.minRPM...max(fan.minRPM + 100, fan.maxRPM),
+                in: fan.minRPM...fan.maxRPM,
                 onEditingChanged: { editing in
                     guard !isSyncingUI else { return }
                     if editing {

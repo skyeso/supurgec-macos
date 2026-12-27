@@ -128,20 +128,34 @@ final class MenuBarSettings: ObservableObject {
         showRAM || showNetwork || showDisk || showTemperature
     }
 
-    /// Sabit genişlik için rakamları hizalı metin üretir (tek haneden çift haneye geçerken kayma yapmaz).
-    func formattedTitle(monitor: SystemMonitor) -> String {
-        var parts: [String] = []
+    static let metricFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+
+    struct Metric {
+        let text: String
+        let minWidth: CGFloat
+    }
+
+    func metrics(monitor: SystemMonitor, font: NSFont) -> [Metric] {
+        var parts: [Metric] = []
+        func append(_ text: String, minimum sample: String) {
+            let width = (sample as NSString).size(withAttributes: [.font: font]).width
+            parts.append(Metric(text: text, minWidth: width))
+        }
+
         let multi = [showCPU, showRAM, showNetwork, showDisk, showTemperature].filter { $0 }.count > 1
 
         if showCPU {
-            // Rakam alanı sabit 3 karakter (Figure Space U+2007 rakamla birebir aynı piksel genişliğindedir)
-            let num = padPercent(monitor.cpuPercentInt)
             let label = (showLabels && multi) ? "CPU " : ""
-            parts.append("\(label)%\(num)")
+            append("\(label)\(formatPercent(monitor.cpuPercentInt))", minimum: "\(label)%99")
         }
 
         if showTemperature {
-            parts.append("\(padTemperature(monitor.cpuTemperature))°C")
+            if let temp = monitor.cpuTemperature {
+                let degrees = min(max(Int(temp.rounded()), 0), 118)
+                append("\(degrees)°C", minimum: "99°C")
+            } else {
+                append("—°C", minimum: "99°C")
+            }
         }
 
         if showRAM {
@@ -149,89 +163,61 @@ final class MenuBarSettings: ObservableObject {
             switch ramFormat {
             case .percent:
                 let pct = Int((monitor.memoryRatio * 100).rounded())
-                parts.append("\(label)%\(padPercent(pct))")
+                append("\(label)\(formatPercent(pct))", minimum: "\(label)%99")
             case .gigabytes:
                 let gb = monitor.memoryUsed / (1024 * 1024 * 1024)
-                parts.append(String(format: "%@%.1fG", label, gb))
+                append(String(format: "%@%.1fG", label, gb), minimum: "\(label)99.9G")
             }
         }
 
         if showNetwork {
-            let mbps = monitor.netIn / (1024 * 1024)
-            if mbps >= 0.1 {
-                parts.append(String(format: "↓%.1fM", mbps))
-            } else {
-                let kbps = monitor.netIn / 1024
-                parts.append(String(format: "↓%3.0fK", kbps))
-            }
+            append(formatNetworkSpeed(monitor.netIn), minimum: "↓9.9M")
         }
 
         if showDisk {
             let freeGB = max(0, monitor.diskTotal - monitor.diskUsed) / 1_000_000_000
-            parts.append(String(format: "%.0fG", freeGB))
+            append(String(format: "%.0fG", freeGB), minimum: "99G")
         }
 
-        let joined = parts.joined(separator: "  ")
-        if iconChoice.symbolName != nil && !joined.isEmpty {
-            return " " + joined
-        }
-        return joined
+        return parts
     }
 
-    /// Tek/çift/üç haneli yüzdeleri sabit piksel genişliğinde tutar:
-    /// %0..%9 -> "\u{2007}9", %10..%99 -> "42", %100 -> "99" (üst barda 2 hane sabit kilit)
-    private func padPercent(_ v: Int) -> String {
-        let clamped = min(max(v, 0), 99)
-        if clamped < 10 {
-            return "\u{2007}\(clamped)"
-        }
-        return "\(clamped)"
-    }
-
-    /// Sıcaklığı 3 karakterlik sabit alanda gösterir (7 °C ve 105 °C aynı genişlikte kalır).
-    private func padTemperature(_ celsius: Double) -> String {
-        let clamped = min(max(Int(celsius.rounded()), 0), 118)
-        let text = "\(clamped)"
-        if text.count >= 3 { return text }
-        if text.count == 2 { return "\u{2007}\(text)" }
-        return "\u{2007}\u{2007}\(text)"
-    }
-
-    /// Seçili öğelere göre sabit NSStatusItem piksel genişliğini döndürür.
-    func fixedBarWidth(for sampleTitle: String) -> CGFloat {
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        let textWidth = (sampleTitle as NSString).size(withAttributes: [.font: font]).width
-        let iconWidth: CGFloat = iconChoice.symbolName != nil ? 20 : 0
-        let horizontalPadding: CGFloat = 14
-        return ceil(iconWidth + textWidth + horizontalPadding)
-    }
-
-    /// Maksimum genişlikteki örnek metni oluşturarak çubuğun genişliğini sabitler.
-    var maxSampleTitle: String {
-        var parts: [String] = []
-        let multi = [showCPU, showRAM, showNetwork, showDisk, showTemperature].filter { $0 }.count > 1
-
-        if showCPU {
-            let label = (showLabels && multi) ? "CPU " : ""
-            parts.append("\(label)%88")
-        }
-        if showTemperature {
-            parts.append("118°C")
-        }
-        if showRAM {
-            let label = (showLabels && multi) ? "RAM " : (showLabels && !showCPU ? "RAM " : "")
-            switch ramFormat {
-            case .percent: parts.append("\(label)%88")
-            case .gigabytes: parts.append("\(label)88.8G")
+    func attributedTitle(monitor: SystemMonitor, font: NSFont, hasIcon: Bool) -> NSAttributedString {
+        let parts = metrics(monitor: monitor, font: font)
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
+        // AppKit'in ikon aralığını 12 puntoda yaklaşık 4 puntoya tamamla.
+        let prefix = hasIcon && !parts.isEmpty ? "\u{2006}" : ""
+        let title = NSMutableAttributedString(string: prefix, attributes: attributes)
+        let separator = NSAttributedString(string: "\u{2002}", attributes: attributes)
+        for (index, part) in parts.enumerated() {
+            if index > 0 { title.append(separator) }
+            let value = NSAttributedString(string: part.text, attributes: attributes)
+            title.append(value)
+            // Eksik genişliği yalnızca son karakterin ardına ekle. Ok ve sayı bitişik kalır.
+            let extra = part.minWidth - value.size().width
+            if extra > 0 {
+                title.addAttribute(.kern, value: extra, range: NSRange(location: title.length - 1, length: 1))
             }
         }
-        if showNetwork { parts.append("↓888K") }
-        if showDisk { parts.append("888G") }
-
-        let joined = parts.joined(separator: "  ")
-        if iconChoice.symbolName != nil && !joined.isEmpty {
-            return " " + joined
-        }
-        return joined
+        return title
     }
+
+    private func formatPercent(_ value: Int) -> String {
+        "%\(min(max(value, 0), 100))"
+    }
+
+        private func formatNetworkSpeed(_ bytesPerSec: Double) -> String {
+        let mbps = max(0, bytesPerSec) / (1024 * 1024)
+        if mbps >= 1000.0 {
+            return String(format: "↓%.1fG", min(mbps / 1024.0, 99.9))
+        } else if mbps >= 9.95 {
+            return String(format: "↓%.0fM", mbps)
+        } else if mbps >= 0.1 {
+            return String(format: "↓%.1fM", mbps)
+        } else {
+            let kbps = Int(min(max(0, (bytesPerSec / 1024).rounded()), 999))
+            return "↓\(kbps)K"
+        }
+    }
+
 }

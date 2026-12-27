@@ -1,8 +1,19 @@
 import Foundation
 import Darwin
+import CryptoKit
+
+enum DarwinHost {
+    // Tek gönderme hakkı süreç ömrü boyunca tüm host_statistics çağrılarına yeter.
+    static let port = mach_host_self()
+}
 
 enum Shell {
     static let sudoersPath = "/private/etc/sudoers.d/supurgec"
+    struct AppleScriptOutcome: Sendable {
+        let stringValue: String?
+        let errorMessage: String?
+        let errorNumber: Int?
+    }
 
     @discardableResult
     static func run(_ launchPath: String, _ args: [String]) -> (status: Int32, output: String) {
@@ -16,9 +27,15 @@ enum Shell {
         p.standardOutput = pipe
         p.standardError = pipe
         do { try p.run() } catch { return (-1, error.localizedDescription) }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+        do {
+            let data = try pipe.fileHandleForReading.readToEnd() ?? Data()
+            p.waitUntilExit()
+            return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+        } catch {
+            try? pipe.fileHandleForReading.close()
+            if p.isRunning { p.terminate() }
+            return (-1, error.localizedDescription)
+        }
     }
 
     /// Kabuk için tek tırnakla güvenli alıntılama.
@@ -26,15 +43,20 @@ enum Shell {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    /// Yönetici parolası isteyerek komut çalıştırır.
-    @MainActor
-    static func runAsAdmin(_ command: String) -> (ok: Bool, output: String) {
-        let escaped = command
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        let (desc, err) = appleScript("do shell script \"\(escaped)\" with administrator privileges")
-        if let err { return (false, err) }
-        return (true, desc?.stringValue ?? "")
+    /// Yönetici parolası isteyerek komut çalıştırır (asenkron — `@MainActor`'ı dondurmaz).
+    static func runAsAdminAsync(_ command: String) async -> (ok: Bool, cancelled: Bool, output: String) {
+        let out = await appleScriptAsync("""
+            on run argv
+                do shell script (item 1 of argv) with administrator privileges without altering line endings
+            end run
+            """, arguments: [command])
+        if let err = out.errorMessage {
+            let isCancelled = (out.errorNumber == -128)
+                || err.localizedCaseInsensitiveContains("user canceled")
+                || err.localizedCaseInsensitiveContains("kullanıcı vazgeçti")
+            return (false, isCancelled, err)
+        }
+        return (true, false, out.stringValue ?? "")
     }
 
     /// Tek seferlik parola kurulumuyla RAM boşaltır:
@@ -72,7 +94,7 @@ enum Shell {
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
         let kr = withUnsafeMutablePointer(to: &stats) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+                host_statistics64(DarwinHost.port, HOST_VM_INFO64, $0, &count)
             }
         }
         guard kr == KERN_SUCCESS else { return }
@@ -113,95 +135,184 @@ enum Shell {
             return (r1.status == 0 && r2.status == 0) ? 0 : 1
         }.value
         if fast == 0 { return true }
-        return await installHelperAndRun(afterInstallCommand: "/usr/bin/dscacheutil -flushcache; /usr/bin/killall -HUP mDNSResponder")
+        return await installHelperAndRun(afterInstallCommand: "/usr/bin/dscacheutil -flushcache && /usr/bin/killall -HUP mDNSResponder")
     }
 
-    /// Tek seferlik parola kurulumuyla AppleSMC fan kontrolü komutunu çalıştırır (`--smc-fan ...`).
-    /// Dönüş: 0 başarılı, 1 SMC yazımı reddedildi, 2 SMC bağlantısı yok, 3 fan yok,
-    /// 4 hedef anahtarı yok, 5 yazma başarısız, -1 yönetici izni alınamadı.
-    static func runSMCFanCommandPasswordlessOrSetup(args: [String]) async -> Int32 {
-        let helper = SMCBridge.helperPath
+    // Bu nonisolated asenkron işlevler genel yürütücüde çalışır. İptal bilgisini
+    // koparmamak için soket isteğini ayrı bir Task.detached içine koyma.
+    // sudo -n bir sudo seçeneğidir. Kural ve Process.arguments aynı sabit komuttan türetilir.
+    enum FanInvocation: CaseIterable {
+        case serve, ping, auto
 
-        // 1) Kalıcı daemon zaten koşuyorsa doğrudan kullan (süreç/sudo/ping yenilemesi yok, ~0.15ms).
-        if let fast = await Task.detached(priority: .userInitiated, operation: { () -> Int32? in
-            FanDaemon.trySend(args)
-        }).value {
-            return fast
+        var arguments: [String] {
+            switch self {
+            case .serve: return ["--serve"]
+            case .ping: return ["--smc-fan", "ping"]
+            case .auto: return ["--smc-fan", "auto"]
+            }
         }
 
-        // 2) Helper'ın güncel olduğunu doğrula (ping); değilse tek seferlik kur.
-        let current = await Task.detached(priority: .userInitiated) { () -> Bool in
-            guard FileManager.default.isExecutableFile(atPath: helper) else { return false }
-            let ping = Self.run("/usr/bin/sudo", ["-n", helper, "--smc-fan", "ping"])
-            return ping.status == 0 && ping.output.contains(SMCBridge.helperVersion)
-        }.value
-        if !current {
-            let installed = await installHelperAndRun(afterInstallCommand: "/usr/bin/true")
-            guard installed else { return -1 }
-        }
-
-        // 3) Daemon'ı başlatıp kullan; olmazsa eski süreç yoluna düş.
-        if let status = await Task.detached(priority: .userInitiated, operation: { () -> Int32? in
-            FanDaemon.run(args)
-        }).value {
-            return status
-        }
-        return await runSudoHelper(helper, ["--smc-fan"] + args)
+        var sudoArguments: [String] { ["-n", SMCBridge.helperPath] + arguments }
+        var rule: String { ([SMCBridge.helperPath] + arguments).joined(separator: " ") }
     }
 
-    /// Fan paneli açıldığında kilit açmayı (F%dMd = 1, ~3-6 sn) arka planda önceden yapar.
-    /// Böylece kullanıcı "Tam Güç" gibi bir hedef seçtiğinde geçiş anında olur (Stats gibi).
-    static func preunlockFanControl() {
-        let helper = SMCBridge.helperPath
-        Task.detached(priority: .utility) {
-            guard FileManager.default.isExecutableFile(atPath: helper) else { return }
-            let ping = Self.run("/usr/bin/sudo", ["-n", helper, "--smc-fan", "ping"])
-            guard ping.status == 0, ping.output.contains(SMCBridge.helperVersion) else { return }
-            _ = Self.run("/usr/bin/sudo", ["-n", helper, "--smc-fan", "unlock"])
-        }
+    private static func installedFanHelper() -> FanCommandResult {
+        let ping = run("/usr/bin/sudo", FanInvocation.ping.sudoArguments)
+        if ping.status == 2 { return .noSMC }
+        guard ping.status == 0, ping.output == SMCBridge.helperBuild + "\n" ||
+                ping.output == SMCBridge.helperBuild + "\r\n" else { return .incompatible }
+        return .ok
     }
 
-    /// Root yardımcıyı parolasız sudo ile çalıştırır (NOPASSWD kuralı kurulu olmalı).
-    nonisolated private static func runSudoHelper(_ helper: String, _ args: [String]) async -> Int32 {
-        await Task.detached(priority: .userInitiated) { () -> Int32 in
-            Self.run("/usr/bin/sudo", ["-n", helper] + args).status
-        }.value
+    private static func prepareFanDaemon() async -> FanCommandResult {
+        let legacy = FanDaemon.legacyRunning()
+        let response = FanDaemon.send("ping", timeoutSeconds: 2)
+        if response == SMCBridge.pong && !legacy { return .ok }
+        if response == FanCommandResult.noSMC.rawValue && !legacy { return .noSMC }
+        guard !Task.isCancelled else { return .transport }
+
+        if response == nil && !legacy {
+            // Çalışan sürüm yoksa önce diskteki yardımcıyı dene. Ping izni tek
+            // başına --serve iznini kanıtlamaz. Eski kuralı bir kez yenile.
+            let installed = installedFanHelper()
+            if installed == .noSMC { return .noSMC }
+            if installed == .ok && FanDaemon.start() { return .ok }
+        }
+
+        guard !Task.isCancelled, await installHelperAndRun(afterInstallCommand: "/usr/bin/true") else { return .setup }
+        guard !Task.isCancelled else { return .transport }
+        let installed = installedFanHelper()
+        guard installed == .ok else { return installed }
+        guard !FanDaemon.legacyRunning() else { return .incompatible }
+        return FanDaemon.start() ? .ok : .start
+    }
+
+    static func runSMCFanCommandPasswordlessOrSetup(args: [String]) async -> FanCommandResult {
+        guard !Task.isCancelled else { return .transport }
+        let status = await prepareFanDaemon()
+        guard status == .ok else { return status }
+        guard !Task.isCancelled, let reply = FanDaemon.send(args.joined(separator: " ")) else { return .transport }
+        return FanCommandResult(rawValue: reply) ?? .incompatible
+    }
+
+    /// Acil durum ve kapanışta parola penceresi açma. Otomatik dönüşü SMC'den yeniden doğrula.
+    static func restoreAutomaticFans(force: Bool) async -> Bool {
+        if !force, SMCBridge.manualLock() == false { return true }
+        if FanDaemon.send("auto", timeoutSeconds: 3) == "OK" { return true }
+        guard !Task.isCancelled else { return false }
+        if FileManager.default.isExecutableFile(atPath: SMCBridge.helperPath) {
+            let result = run("/usr/bin/sudo", FanInvocation.auto.sudoArguments)
+            if result.status == 0 && SMCBridge.manualLock() == false { return true }
+        }
+        // v8 kurulumunda eski ikiliyi sudo ile yeniden çalıştırma.
+        return FanDaemon.restoreLegacyFans() || SMCBridge.manualLock() == false
+    }
+
+    @MainActor private static var changingAuthorization = false
+
+    @MainActor
+    private static func installHelperAndRun(afterInstallCommand: String) async -> Bool {
+        guard !changingAuthorization, !Task.isCancelled else { return false }
+        changingAuthorization = true
+        defer { changingAuthorization = false }
+        return await configureHelper(afterInstallCommand: afterInstallCommand)
     }
 
     @MainActor
-    private static func installHelperAndRun(afterInstallCommand: String) -> Bool {
-        let user = NSUserName()
-        let validUser = user.range(of: #"^[a-zA-Z0-9._-]+$"#, options: .regularExpression) != nil
-        guard validUser else {
-            return runAsAdmin(afterInstallCommand).ok
-        }
-        let execPath = Bundle.main.executablePath ?? ProcessInfo.processInfo.arguments.first ?? "/Applications/Süpürgeç.app/Contents/MacOS/Supurgec"
-        let helper = SMCBridge.helperPath
-        let rule = "\(user) ALL=(root) NOPASSWD: /usr/sbin/purge, /usr/bin/dscacheutil, /usr/bin/killall -HUP mDNSResponder, \(helper)"
-        let tmp = "/private/tmp/supurgec_sudoers_\(ProcessInfo.processInfo.processIdentifier)"
-        let setupScript = [
-            "/bin/mkdir -p /usr/local/libexec",
-            "/bin/cp -f \(quote(execPath)) \(quote(helper))",
-            "/usr/bin/codesign --force --sign - \(quote(helper))",
-            "/usr/sbin/chown root:wheel \(quote(helper))",
-            "/bin/chmod 0755 \(quote(helper))",
-            "printf '%s\\n' \(quote(rule)) > \(quote(tmp))",
-            "/usr/sbin/chown root:wheel \(quote(tmp))",
-            "/bin/chmod 0440 \(quote(tmp))",
-            "/usr/sbin/visudo -cf \(quote(tmp)) && /bin/mv -f \(quote(tmp)) \(quote(sudoersPath)) || /bin/rm -f \(quote(tmp))",
-            afterInstallCommand
-        ].joined(separator: " && ")
-        return runAsAdmin(setupScript).ok
+    static func revokeHelperAuthorization() async -> Bool {
+        guard !changingAuthorization else { return false }
+        changingAuthorization = true
+        defer { changingAuthorization = false }
+        return await configureHelper(afterInstallCommand: nil)
     }
 
-    @MainActor
-    static func appleScript(_ source: String) -> (NSAppleEventDescriptor?, String?) {
-        var error: NSDictionary?
-        guard let script = NSAppleScript(source: source) else { return (nil, "Betik oluşturulamadı") }
-        let result = script.executeAndReturnError(&error)
-        if let error {
-            return (nil, error[NSAppleScript.errorMessage] as? String ?? "Bilinmeyen hata")
+    /// Kurulum ve eski sürümün kaldırılması aynı doğrulanmış ikiliyi kullanır.
+    /// Geçici dosyalar hedefle aynı dosya sisteminde ve root'un denetiminde kalır.
+    private static func configureHelper(afterInstallCommand: String?) async -> Bool {
+        guard let executable = Bundle.main.executableURL, getuid() > 0,
+              let image = try? Data(contentsOf: executable) else { return false }
+        let digest = SHA256.hash(data: image).map { String(format: "%02x", $0) }.joined()
+        let helper = SMCBridge.helperPath
+        let directory = URL(fileURLWithPath: helper).deletingLastPathComponent().path
+        let rules = "/private/etc/sudoers.d"
+        let fanRules = FanInvocation.allCases.map(\.rule).joined(separator: ", ")
+        let rule = "#\(getuid()) ALL=(root) NOPASSWD: /usr/sbin/purge \"\", /usr/bin/dscacheutil -flushcache, /usr/bin/killall -HUP mDNSResponder, \(fanRules)"
+        let legacy = quote("/usr/local/libexec/supurgec-smc-helper --serve( --owner-uid [0-9]+)?")
+        var steps = [
+            "set -eu", "umask 077", "export PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+            "if [ ! -d \(directory) ]; then /bin/mkdir -m 0755 \(directory); fi",
+            "for dir in \(directory) \(rules); do [ -d \"$dir\" ]; [ ! -L \"$dir\" ]; [ \"$(/usr/bin/stat -f %u \"$dir\")\" = 0 ]; [ $((0$(/usr/bin/stat -f %Lp \"$dir\") & 022)) -eq 0 ]; done",
+            "tmpRule=''", "tmpHelper=''",
+            "trap 'rc=$?; trap - EXIT; if [ -n \"$tmpRule\" ]; then /bin/rm -f \"$tmpRule\"; fi; if [ -n \"$tmpHelper\" ]; then /bin/rm -f \"$tmpHelper\"; fi; exit \"$rc\"' EXIT",
+            "tmpHelper=$(/usr/bin/mktemp \(directory)/.supurgec.XXXXXXXX)",
+            "/bin/cat \(quote(executable.path)) > \"$tmpHelper\"",
+            "sum=$(/usr/bin/shasum -a 256 \"$tmpHelper\")",
+            "[ \"$sum\" = \"\(digest)  $tmpHelper\" ]",
+            "/usr/bin/codesign --force --sign - \"$tmpHelper\"",
+            "/usr/sbin/chown root:wheel \"$tmpHelper\"",
+            "/bin/chmod 0700 \"$tmpHelper\""
+        ]
+        if afterInstallCommand == nil {
+            // Yeni bir --serve yarışını engelle. Durdurma başarısızsa yetkiyi geri yükle.
+            steps += [
+                "\"$tmpHelper\" --smc-fan auto",
+                "tmpRule=$(/usr/bin/mktemp \(rules)/.supurgec.XXXXXXXX)",
+                "/bin/mv -fh \(sudoersPath) \"$tmpRule\"",
+                "trap 'rc=$?; trap - EXIT; if [ \"$rc\" = 0 ]; then /bin/rm -f \"$tmpRule\"; else /bin/mv -fh \"$tmpRule\" \(sudoersPath); fi; /bin/rm -f \"$tmpHelper\"; exit \"$rc\"' EXIT"
+            ]
+        } else {
+            steps += [
+                "tmpRule=$(/usr/bin/mktemp \(rules)/.supurgec.XXXXXXXX)",
+                "printf '%s\\n' \(quote(rule)) > \"$tmpRule\"",
+                "/usr/sbin/chown root:wheel \"$tmpRule\"",
+                "/bin/chmod 0440 \"$tmpRule\"",
+                "/usr/sbin/visudo -cf \"$tmpRule\"",
+                "[ ! -d \(helper) ]", "[ ! -d \(sudoersPath) ]"
+            ]
         }
-        return (result, nil)
+        // Soketi kaldırmadan önce eski sahibini doğrula ve otomatik moda dön.
+        // Yeni ikiliyi diske taşımak, bellekteki eski daemon'u değiştirmez.
+        if afterInstallCommand == nil || !FanDaemon.isCurrentVersionRunning() || FanDaemon.legacyRunning() {
+            steps.append("\"$tmpHelper\" --smc-fan stop")
+        }
+        // Soketini kaybetmiş v8 için yalnızca tam komut satırını eşleştir.
+        steps += [
+            "if /usr/bin/pgrep -u 0 -f -x \(legacy) >/dev/null; then " +
+                "\"$tmpHelper\" --smc-fan auto; /usr/bin/pkill -u 0 -f -x \(legacy); " +
+                "i=0; while /usr/bin/pgrep -u 0 -f -x \(legacy) >/dev/null; do i=$((i+1)); [ \"$i\" -le 30 ]; /bin/sleep 0.1; done; " +
+                "\"$tmpHelper\" --smc-fan auto; else [ \"$?\" = 1 ]; fi",
+            "if [ -S /tmp/supurgec-fan.sock ] && [ ! -L /tmp/supurgec-fan.sock ]; then /bin/rm -f /tmp/supurgec-fan.sock; fi"
+        ]
+        if let afterInstallCommand {
+            steps += [
+                "/bin/chmod 0755 \"$tmpHelper\"",
+                "/bin/mv -fh \"$tmpHelper\" \(helper)", "tmpHelper=''",
+                "/bin/mv -fh \"$tmpRule\" \(sudoersPath)", "tmpRule=''",
+                afterInstallCommand
+            ]
+        } else {
+            steps += [
+                "/bin/rm -f \(helper)"
+            ]
+        }
+        guard !Task.isCancelled else { return false }
+        return (await runAsAdminAsync(steps.joined(separator: "; "))).ok
+    }
+
+    /// Betik sabit kalır. Kullanıcı metni ve yönetici komutları ayrı argv değerleridir.
+    static func appleScriptAsync(_ source: String, arguments: [String] = []) async -> AppleScriptOutcome {
+        guard !Task.isCancelled, !arguments.contains(where: { $0.contains("\0") }) else {
+            return AppleScriptOutcome(stringValue: nil, errorMessage: "İşlem iptal edildi.", errorNumber: -128)
+        }
+        return await Task.detached(priority: .userInitiated) {
+            let result = run("/usr/bin/osascript", ["-e", source, "--"] + arguments)
+            var output = result.output
+            if output.last == "\n" { output.removeLast() }
+            guard result.status == 0 else {
+                return AppleScriptOutcome(stringValue: nil, errorMessage: output,
+                                          errorNumber: output.contains("(-128)") ? -128 : nil)
+            }
+            return AppleScriptOutcome(stringValue: output, errorMessage: nil, errorNumber: nil)
+        }.value
     }
 }

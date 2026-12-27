@@ -6,6 +6,7 @@ import Darwin
 
 struct SingleProcessEntry: Identifiable, Sendable {
     let pid: Int32
+    let identity: ProcessIdentity?
     let ppid: Int32
     let uid: uid_t
     let name: String
@@ -19,7 +20,7 @@ struct SingleProcessEntry: Identifiable, Sendable {
     let isSystem: Bool
     let isCritical: Bool
 
-    var id: Int32 { pid }
+    var id: String { identity?.key ?? "unknown:\(pid)" }
     var ownerLabel: String { uid == 0 ? "root (Sistem)" : (uid == getuid() ? NSUserName() : "UID \(uid)") }
 }
 
@@ -90,7 +91,6 @@ struct NetworkConnectionDetails: Sendable {
     var hardwareMAC: String = "—"
     var ssidOrKind: String = "Ağ Bağlantısı"
     var gatewayPingMs: Double? = nil
-    var activeVPNInterfaces: [String] = []
 }
 
 // MARK: - Tam Süreç ve Kaynak Örnekleyici (Sınırsız + Alt Süreç Kırılımlı)
@@ -100,6 +100,8 @@ actor FullProcessSampler {
 
     private struct RawEntry {
         let pid: Int32
+        let identity: ProcessIdentity?
+        var key: String { identity?.key ?? "unknown:\(pid)" }
         let ppid: Int32
         let uid: uid_t
         let rssKB: Double
@@ -107,17 +109,17 @@ actor FullProcessSampler {
         let path: String
     }
 
-    private var prevTimes: (byPID: [Int32: Double], at: Date)?
+    private var prevTimes: (byIdentity: [String: Double], at: Date)?
     private var smoothedGroupCPU: [String: Double] = [:]
 
     func sampleAll(
         runningApps: [OptimizationModel.RunningAppMeta],
         forceFreshWindow: Bool
-    ) async -> (groups: [DetailedProcessGroup], flat: [SingleProcessEntry]) {
+    ) async -> (groups: [DetailedProcessGroup], flat: [SingleProcessEntry], count: Int) {
         let t1 = Date()
         let snap1 = Self.readFullTable()
 
-        let baseTimes: [Int32: Double]
+        let baseTimes: [String: Double]
         let elapsed: Double
         let snapEnd: [RawEntry]
 
@@ -125,36 +127,27 @@ actor FullProcessSampler {
            let prev = prevTimes,
            t1.timeIntervalSince(prev.at) >= 0.45,
            t1.timeIntervalSince(prev.at) <= 8.0 {
-            baseTimes = prev.byPID
+            baseTimes = prev.byIdentity
             elapsed = t1.timeIntervalSince(prev.at)
             snapEnd = snap1
-            prevTimes = (Dictionary(uniqueKeysWithValues: snap1.map { ($0.pid, $0.cpuSec) }), t1)
+            prevTimes = (Dictionary(snap1.map { ($0.key, $0.cpuSec) }, uniquingKeysWith: { _, last in last }), t1)
         } else {
-            let map1 = Dictionary(uniqueKeysWithValues: snap1.map { ($0.pid, $0.cpuSec) })
+            let map1 = Dictionary(snap1.map { ($0.key, $0.cpuSec) }, uniquingKeysWith: { _, last in last })
             try? await Task.sleep(for: .milliseconds(500))
             let t2 = Date()
             let snap2 = Self.readFullTable()
             baseTimes = map1
             elapsed = max(0.25, t2.timeIntervalSince(t1))
             snapEnd = snap2
-            prevTimes = (Dictionary(uniqueKeysWithValues: snap2.map { ($0.pid, $0.cpuSec) }), t2)
+            prevTimes = (Dictionary(snap2.map { ($0.key, $0.cpuSec) }, uniquingKeysWith: { _, last in last }), t2)
         }
 
         let coreCount = Double(max(1, ProcessInfo.processInfo.activeProcessorCount))
-        let pidToMeta = Dictionary(uniqueKeysWithValues: runningApps.map { ($0.pid, $0) })
-        let bundleApps = runningApps.compactMap { meta -> (prefix: String, bundle: String, name: String, pid: Int32, isSys: Bool)? in
-            guard let bp = meta.bundlePath else { return nil }
-            let sys = bp.hasPrefix("/System/Library/CoreServices") || bp.hasPrefix("/usr/libexec")
-            return (bp + "/", bp, meta.name, meta.pid, sys)
-        }
-
-        let criticalSet: Set<String> = [
-            "WindowServer", "kernel_task", "launchd", "loginwindow", "Finder", "Dock", "SystemUIServer"
-        ]
         let systemAgentSet: Set<String> = [
             "talagentd", "launchservicesd", "logd", "UniversalControl", "Evrensel Denetim",
             "NotificationCenter", "Bildirim Merkezi", "ControlCenter", "Denetim Merkezi",
-            "System Events", "Sistem Olayları", "WindowManager", "MenuBarAgent", "airportd", "runningboardd"
+            "System Events", "Sistem Olayları", "WindowManager", "MenuBarAgent", "airportd", "runningboardd",
+            "Siri", "SiriNCService", "Open and Save Panel Service", "com.apple.appkit.xpc.openAndSavePanelService"
         ]
         let friendlySystemMap: [String: (title: String, desc: String)] = [
             "WindowServer": ("WindowServer (Ekran Çizim Motoru)", "macOS pencere, ekran ve kompozisyon yöneticisi"),
@@ -168,9 +161,11 @@ actor FullProcessSampler {
             "syspolicyd": ("Gatekeeper Güvenlik Denetimi", "Uygulama imza ve güvenlik doğrulama servisi")
         ]
 
+        let ownership = ProcessOwnership(apps: runningApps, rows: snapEnd.map { ($0.identity, $0.ppid) })
+
         struct GroupAcc {
             var key: String
-            var rootPID: Int32
+            let rootPID: Int32
             var name: String
             var customDesc: String?
             var bundlePath: String?
@@ -185,19 +180,20 @@ actor FullProcessSampler {
             var children: [SingleProcessEntry]
         }
 
+        let myPID = ProcessInfo.processInfo.processIdentifier
         var groupsMap: [String: GroupAcc] = [:]
         var flatEntries: [SingleProcessEntry] = []
         flatEntries.reserveCapacity(snapEnd.count)
 
-        for raw in snapEnd {
+        for raw in snapEnd where raw.pid != myPID {
             let baseName = (raw.path as NSString).lastPathComponent
             if baseName == "ps" { continue }
 
             let dSec: Double
-            if let old = baseTimes[raw.pid] {
+            if let old = baseTimes[raw.key] {
                 dSec = max(0, raw.cpuSec - old)
             } else {
-                dSec = min(raw.cpuSec, elapsed)
+                dSec = 0
             }
             let singleCPU = min(100.0, (dSec / (elapsed * coreCount)) * 100.0)
 
@@ -219,49 +215,18 @@ actor FullProcessSampler {
                 dWrite = ri.ri_diskio_byteswritten
             }
 
-            var groupKey = "proc:\(baseName):\(raw.pid)"
-            var groupTitle = baseName
+            let owner = ownership.owner(of: raw.identity)
+            let groupKey = owner?.key ?? raw.key
+            var groupTitle = owner?.app.name ?? baseName
             var customDesc: String? = nil
-            var bundlePath: String? = nil
-            var leaderPID = raw.pid
+            let bundlePath = owner?.app.bundlePath ?? raw.identity?.applicationPath
+            let matchedBundleID = owner?.app.bundleID
+            let leaderPID = owner?.app.pid ?? raw.pid
             var isSys = raw.uid == 0
                 || raw.path.hasPrefix("/System/")
                 || raw.path.hasPrefix("/usr/libexec/")
                 || raw.path.hasPrefix("/usr/sbin/")
                 || raw.path.hasPrefix("/sbin/")
-
-            if let matched = bundleApps.first(where: { raw.path.hasPrefix($0.prefix) }) {
-                groupKey = "app:" + matched.bundle
-                groupTitle = matched.name
-                bundlePath = matched.bundle
-                leaderPID = matched.pid
-                isSys = matched.isSys || systemAgentSet.contains(matched.name)
-            } else if let direct = pidToMeta[raw.pid] {
-                groupKey = "pid:\(direct.pid)"
-                groupTitle = direct.name
-                bundlePath = direct.bundlePath
-                leaderPID = direct.pid
-                if let bp = direct.bundlePath {
-                    isSys = bp.hasPrefix("/System/Library/CoreServices") || systemAgentSet.contains(direct.name)
-                }
-            } else if let parent = pidToMeta[raw.ppid], raw.ppid > 1 {
-                groupKey = "pid:\(parent.pid)"
-                groupTitle = parent.name
-                bundlePath = parent.bundlePath
-                leaderPID = parent.pid
-                if let bp = parent.bundlePath {
-                    isSys = bp.hasPrefix("/System/Library/CoreServices") || systemAgentSet.contains(parent.name)
-                }
-            } else if let appRange = raw.path.range(of: ".app/") {
-                let bp = String(raw.path[..<appRange.upperBound].dropLast())
-                groupKey = "app:" + bp
-                groupTitle = ((bp as NSString).lastPathComponent as NSString).deletingPathExtension
-                bundlePath = bp
-                isSys = bp.hasPrefix("/System/Library/") || systemAgentSet.contains(groupTitle)
-            } else {
-                // Aynı isimli arka plan servislerini grupla
-                groupKey = "bin:" + baseName
-            }
 
             if systemAgentSet.contains(baseName) || systemAgentSet.contains(groupTitle) {
                 isSys = true
@@ -275,10 +240,17 @@ actor FullProcessSampler {
                 isSys = true
             }
 
-            let isCrit = criticalSet.contains(baseName) || criticalSet.contains(groupTitle)
+            let isCrit = ProcessProtection.isSystemProtected(
+                baseName: baseName,
+                displayTitle: groupTitle,
+                fullPath: raw.path,
+                bundlePath: bundlePath,
+                bundleID: matchedBundleID
+            )
 
             let single = SingleProcessEntry(
                 pid: raw.pid,
+                identity: raw.identity,
                 ppid: raw.ppid,
                 uid: raw.uid,
                 name: baseName,
@@ -302,7 +274,7 @@ actor FullProcessSampler {
                 g.memBytes += physBytes
                 g.diskRead += dRead
                 g.diskWrite += dWrite
-                if g.bundlePath == nil { g.bundlePath = bundlePath }
+                if isCrit { g.isCrit = true }
                 g.children.append(single)
                 groupsMap[groupKey] = g
             } else {
@@ -375,7 +347,7 @@ actor FullProcessSampler {
         }
 
         smoothedGroupCPU = nextSmooth
-        return (finalGroups, flatEntries)
+        return (finalGroups, flatEntries, snapEnd.count)
     }
 
     private static func readFullTable() -> [RawEntry] {
@@ -392,8 +364,9 @@ actor FullProcessSampler {
                   let uidVal = UInt32(parts[2]) else { continue }
             let rss = Double(parts[3]) ?? 0
             let cpuSec = parseTime(parts[4])
-            let path = String(parts[5])
-            list.append(RawEntry(pid: pid, ppid: ppid, uid: uidVal, rssKB: rss, cpuSec: cpuSec, path: path))
+            let identity = ProcessIdentity.capture(pid).flatMap { $0.uid == uidVal ? $0 : nil }
+            list.append(RawEntry(pid: pid, identity: identity, ppid: ppid, uid: uidVal,
+                                 rssKB: rss, cpuSec: cpuSec, path: identity?.path ?? String(parts[5])))
         }
         return list
     }
@@ -422,14 +395,15 @@ actor NetworkProcessSampler {
 
     private struct RawNetRow {
         let pid: Int32
+        let identity: ProcessIdentity?
+        var key: String { identity?.key ?? "unknown:\(pid)" }
         let procName: String
         let bytesIn: UInt64
         let bytesOut: UInt64
     }
 
-    private var prevSnapsByCaller: [String: (byPID: [Int32: (inB: UInt64, outB: UInt64)], at: Date)] = [:]
+    private var prevSnapsByCaller: [String: (byIdentity: [String: (inB: UInt64, outB: UInt64)], at: Date)] = [:]
     private var smoothedRatesByKey: [String: (down: Double, up: Double)] = [:]
-    private var pidPathCache: [Int32: String] = [:]
 
     func sampleApps(
         runningApps: [OptimizationModel.RunningAppMeta],
@@ -440,7 +414,7 @@ actor NetworkProcessSampler {
         let rows1 = Self.runNettopOnce()
         if rows1.isEmpty { return [] }
 
-        let baseMap: [Int32: (inB: UInt64, outB: UInt64)]
+        let baseMap: [String: (inB: UInt64, outB: UInt64)]
         let elapsed: Double
         let endRows: [RawNetRow]
 
@@ -448,31 +422,19 @@ actor NetworkProcessSampler {
            let prev = prevSnapsByCaller[caller],
            t1.timeIntervalSince(prev.at) >= 0.8,
            t1.timeIntervalSince(prev.at) <= 10.0 {
-            baseMap = prev.byPID
+            baseMap = prev.byIdentity
             elapsed = t1.timeIntervalSince(prev.at)
             endRows = rows1
-            prevSnapsByCaller[caller] = (Dictionary(uniqueKeysWithValues: rows1.map { ($0.pid, ($0.bytesIn, $0.bytesOut)) }), t1)
+            prevSnapsByCaller[caller] = (Dictionary(rows1.map { ($0.key, ($0.bytesIn, $0.bytesOut)) }, uniquingKeysWith: { _, last in last }), t1)
         } else {
-            let map1 = Dictionary(uniqueKeysWithValues: rows1.map { ($0.pid, ($0.bytesIn, $0.bytesOut)) })
+            let map1 = Dictionary(rows1.map { ($0.key, ($0.bytesIn, $0.bytesOut)) }, uniquingKeysWith: { _, last in last })
             try? await Task.sleep(for: .milliseconds(550))
             let t2 = Date()
             let rows2 = Self.runNettopOnce()
             baseMap = map1
             elapsed = max(0.25, t2.timeIntervalSince(t1))
             endRows = rows2.isEmpty ? rows1 : rows2
-            prevSnapsByCaller[caller] = (Dictionary(uniqueKeysWithValues: endRows.map { ($0.pid, ($0.bytesIn, $0.bytesOut)) }), t2)
-        }
-
-        // Yalnızca önbellekte olmayan yeni bir PID görülürse ps tablosunu oku (yarı yarıya daha az alt süreç yükü!)
-        let hasUnknownPID = endRows.contains { pidPathCache[$0.pid] == nil }
-        if hasUnknownPID || pidPathCache.isEmpty {
-            pidPathCache = Self.readPIDPaths()
-        }
-        let pidPaths = pidPathCache
-        let pidToMeta = Dictionary(uniqueKeysWithValues: runningApps.map { ($0.pid, $0) })
-        let bundleApps = runningApps.compactMap { meta -> (prefix: String, bundle: String, name: String)? in
-            guard let bp = meta.bundlePath else { return nil }
-            return (bp + "/", bp, meta.name)
+            prevSnapsByCaller[caller] = (Dictionary(endRows.map { ($0.key, ($0.bytesIn, $0.bytesOut)) }, uniquingKeysWith: { _, last in last }), t2)
         }
 
         struct Bucket {
@@ -492,7 +454,7 @@ actor NetworkProcessSampler {
         for row in endRows {
             let dIn: UInt64
             let dOut: UInt64
-            if let old = baseMap[row.pid] {
+            if let old = baseMap[row.key] {
                 dIn = row.bytesIn >= old.inB ? (row.bytesIn - old.inB) : 0
                 dOut = row.bytesOut >= old.outB ? (row.bytesOut - old.outB) : 0
             } else {
@@ -504,27 +466,18 @@ actor NetworkProcessSampler {
                 continue
             }
 
-            let fullPath = pidPaths[row.pid] ?? ""
-            var key = "net:" + row.procName
+            let fullPath = row.identity?.path ?? ""
+            var key = row.key
             var title = row.procName
             var bundlePath: String? = nil
             var isSys = fullPath.hasPrefix("/System/")
                 || fullPath.hasPrefix("/usr/libexec/")
                 || fullPath.hasPrefix("/usr/sbin/")
 
-            if let matched = bundleApps.first(where: { !fullPath.isEmpty && fullPath.hasPrefix($0.prefix) }) {
-                key = "app:" + matched.bundle
-                title = matched.name
-                bundlePath = matched.bundle
-                isSys = matched.bundle.hasPrefix("/System/Library/CoreServices")
-            } else if let direct = pidToMeta[row.pid] {
-                key = "app:" + (direct.bundlePath ?? direct.name)
-                title = direct.name
-                bundlePath = direct.bundlePath
-            } else if let appRange = fullPath.range(of: ".app/") {
-                let bp = String(fullPath[..<appRange.upperBound].dropLast())
+            if let bp = row.identity?.applicationPath {
                 key = "app:" + bp
-                title = ((bp as NSString).lastPathComponent as NSString).deletingPathExtension
+                title = runningApps.first(where: { $0.bundlePath == bp })?.name
+                    ?? ((bp as NSString).lastPathComponent as NSString).deletingPathExtension
                 bundlePath = bp
                 isSys = bp.hasPrefix("/System/Library/")
             } else if row.procName == "mDNSResponder" {
@@ -610,26 +563,13 @@ actor NetworkProcessSampler {
             guard cols.count >= 3 else { continue }
             let nameAndPID = cols[0]
             guard let dotIdx = nameAndPID.lastIndex(of: "."),
-                  let pid = Int32(nameAndPID[nameAndPID.index(after: dotIdx)...]) else { continue }
+                  let pid = Int32(nameAndPID[nameAndPID.index(after: dotIdx)...]), pid > 0 else { continue }
             let procName = String(nameAndPID[..<dotIdx])
             let bIn = UInt64(cols[1]) ?? 0
             let bOut = UInt64(cols[2]) ?? 0
-            rows.append(RawNetRow(pid: pid, procName: procName, bytesIn: bIn, bytesOut: bOut))
+            rows.append(RawNetRow(pid: pid, identity: ProcessIdentity.capture(pid), procName: procName, bytesIn: bIn, bytesOut: bOut))
         }
         return rows
-    }
-
-    private static func readPIDPaths() -> [Int32: String] {
-        let out = Shell.run("/bin/ps", ["-axo", "pid=,comm="]).output
-        var dict: [Int32: String] = [:]
-        dict.reserveCapacity(300)
-        for line in out.split(separator: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            let parts = trimmed.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
-            guard parts.count == 2, let pid = Int32(parts[0]) else { continue }
-            dict[pid] = String(parts[1])
-        }
-        return dict
     }
 }
 
@@ -657,6 +597,7 @@ final class ResourceInspectorModel: ObservableObject {
 
     private var iconCache: [String: NSImage] = [:]
     private var isSamplingProcesses = false
+    private var needsResampleAfterCurrent = false
     private var isSamplingNetwork = false
 
     func icon(forBundlePath bundlePath: String?, fallbackExecPath: String? = nil) -> NSImage? {
@@ -683,8 +624,14 @@ final class ResourceInspectorModel: ObservableObject {
     // MARK: - 1. Bellek & İşlemci Süreç Yenileme
 
     func refreshAllProcesses(manual: Bool = false) async {
-        guard !isSamplingProcesses else { return }
+        if isSamplingProcesses {
+            if manual {
+                needsResampleAfterCurrent = true
+            }
+            return
+        }
         isSamplingProcesses = true
+        needsResampleAfterCurrent = false
         if manual || processGroups.isEmpty {
             refreshingProcesses = true
         }
@@ -692,11 +639,15 @@ final class ResourceInspectorModel: ObservableObject {
         let result = await FullProcessSampler.shared.sampleAll(runningApps: runningMap, forceFreshWindow: manual)
         processGroups = result.groups
         flatProcesses = result.flat
-        totalProcessCount = result.flat.count
+        totalProcessCount = result.count
         if refreshingProcesses {
             refreshingProcesses = false
         }
         isSamplingProcesses = false
+        if needsResampleAfterCurrent {
+            needsResampleAfterCurrent = false
+            await refreshAllProcesses(manual: true)
+        }
     }
 
     func terminateGroup(_ group: DetailedProcessGroup) {
@@ -704,18 +655,16 @@ final class ResourceInspectorModel: ObservableObject {
             actionFeedback = "\(group.name) macOS'un çalışması için zorunlu bir sistem bileşenidir; sonlandırılamaz."
             return
         }
-        var terminated = false
-        if Darwin.kill(group.rootPID, SIGTERM) == 0 {
-            terminated = true
-        }
-        for sub in group.subprocesses where Darwin.kill(sub.pid, SIGTERM) == 0 {
-            terminated = true
-        }
-        actionFeedback = terminated
-            ? "✓ \(group.name) sonlandırıldı."
-            : "\(group.name) yönetici/sistem korumalı olduğu için sonlandırılamadı."
+        let target = ProcessTerminationTarget(
+            identities: group.subprocesses.map(\.identity),
+            isSystemCritical: group.isCritical
+        )
         Task {
-            try? await Task.sleep(for: .milliseconds(550))
+            let outcome = await ProcessTerminator.terminate(target)
+            self.actionFeedback = outcome.userMessage(for: group.name)
+            if outcome.didCloseUserProcesses {
+                self.processGroups.removeAll { $0.id == group.id }
+            }
             await refreshAllProcesses(manual: true)
             SystemMonitor.shared.updateFull()
         }
@@ -726,12 +675,16 @@ final class ResourceInspectorModel: ObservableObject {
             actionFeedback = "\(entry.name) kritik bir macOS sürecidir; sonlandırılamaz."
             return
         }
-        let ok = (Darwin.kill(entry.pid, SIGTERM) == 0)
-        actionFeedback = ok
-            ? "✓ \(entry.name) (PID \(entry.pid)) sonlandırıldı."
-            : "\(entry.name) (PID \(entry.pid)) sonlandırılamadı."
+        let target = ProcessTerminationTarget(
+            identities: [entry.identity],
+            isSystemCritical: entry.isCritical
+        )
         Task {
-            try? await Task.sleep(for: .milliseconds(550))
+            let outcome = await ProcessTerminator.terminate(target)
+            self.actionFeedback = outcome.userMessage(for: "\(entry.name) (PID \(entry.pid))")
+            if outcome.didCloseUserProcesses {
+                self.flatProcesses.removeAll { $0.id == entry.id }
+            }
             await refreshAllProcesses(manual: true)
             SystemMonitor.shared.updateFull()
         }
@@ -922,8 +875,16 @@ final class ResourceInspectorModel: ObservableObject {
         isSamplingNetwork = false
     }
 
+    private var metadataRequest: UInt64 = 0
+
     func refreshConnectionMetadata() async {
+        metadataRequest &+= 1
+        let request = metadataRequest
         let activeIF = SystemMonitor.shared.activeInterface
+        guard activeIF != "—" else {
+            connectionDetails = NetworkConnectionDetails()
+            return
+        }
         let details = await Task.detached(priority: .utility) { () -> NetworkConnectionDetails in
             var d = NetworkConnectionDetails()
 
@@ -963,22 +924,6 @@ final class ResourceInspectorModel: ObservableObject {
             }
             d.ssidOrKind = activeIF == "en0" ? "Wi-Fi / Birincil Ağ (\(activeIF))" : "Ağ Arayüzü (\(activeIF))"
 
-            // Aktif VPN Tünelleri (utun / ipsec / ppp)
-            let allIF = Shell.run("/sbin/ifconfig", ["-a"]).output
-            var currentIF = ""
-            var vpnIFs: [String] = []
-            for line in allIF.split(separator: "\n") {
-                if !line.hasPrefix("\t") && !line.hasPrefix(" ") {
-                    if let colon = line.firstIndex(of: ":") {
-                        currentIF = String(line[..<colon])
-                    }
-                } else if (currentIF.hasPrefix("utun") || currentIF.hasPrefix("ppp") || currentIF.hasPrefix("ipsec")),
-                          line.contains("inet ") && !line.contains("127.0.0.1") {
-                    if !vpnIFs.contains(currentIF) { vpnIFs.append(currentIF) }
-                }
-            }
-            d.activeVPNInterfaces = vpnIFs
-
             // Modem Gecikmesi (Gateway Ping)
             if d.gatewayIP != "—" && !d.gatewayIP.isEmpty {
                 let pingOut = Shell.run("/sbin/ping", ["-c", "1", "-W", "800", d.gatewayIP]).output
@@ -993,6 +938,7 @@ final class ResourceInspectorModel: ObservableObject {
             return d
         }.value
 
+        guard !Task.isCancelled, request == metadataRequest, activeIF == SystemMonitor.shared.activeInterface else { return }
         connectionDetails = details
     }
 }

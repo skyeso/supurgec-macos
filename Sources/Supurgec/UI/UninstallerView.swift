@@ -18,6 +18,7 @@ struct UninstallerView: View {
     @ViewState private var filter: Filter = .user
     @ViewState private var mode: ActionMode = .uninstall
     @ViewState private var confirmAction = false
+    @ViewState private var pendingPlan: UninstallerModel.Plan?
 
     private let colors = NavModule.uninstaller.accentColors
 
@@ -39,8 +40,8 @@ struct UninstallerView: View {
 
             if let msg = model.message {
                 HStack(spacing: 10) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(Theme.successGreen)
+                    Image(systemName: msg.hasPrefix("⚠️") ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(msg.hasPrefix("⚠️") ? Theme.warningAmber : Theme.successGreen)
                     Text(msg)
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(.white)
@@ -71,54 +72,24 @@ struct UninstallerView: View {
         .task {
             if model.apps.isEmpty { await model.load() }
         }
-        .alert(confirmDialogTitle, isPresented: $confirmAction) {
-            Button("Vazgeç", role: .cancel) {}
-            Button(confirmButtonTitle, role: .destructive) {
-                executeConfirmedAction()
+        .disabled(model.working)
+        .alert(pendingPlan?.title ?? "Onay", isPresented: $confirmAction, presenting: pendingPlan) { plan in
+            Button("Vazgeç", role: .cancel) { pendingPlan = nil }
+            Button(plan.permanently ? "Kalıcı Sil" : "Çöp Kutusu’na Taşı", role: .destructive) {
+                pendingPlan = nil
+                Task { await model.execute(plan) }
             }
-        } message: {
-            Text(confirmDialogMessage)
+        } message: { plan in
+            Text(plan.detail)
         }
     }
-
-    // MARK: - Onay Penceresi Metinleri
 
     private var isBatchMode: Bool { model.checkedApps.count >= 2 }
 
-    private var confirmDialogTitle: String {
-        if isBatchMode {
-            return "\(model.checkedApps.count) Uygulama Kökten Yok Edilsin mi?"
-        }
-        let name = model.activeTargetApps.first?.name ?? model.selectedApp?.name ?? "Uygulama"
-        return mode == .uninstall ? "\(name) Kökten Yok Edilsin mi?" : "\(name) Verileri Sıfırlansın mı?"
-    }
-
-    private var confirmButtonTitle: String {
-        if !model.permanentDelete { return "Çöp Kutusu'na Taşı" }
-        if isBatchMode { return "Evet, \(model.checkedApps.count) Uygulamayı Yok Et" }
-        return mode == .uninstall ? "Evet, Kalıntısız Yok Et" : "Evet, Sıfırla"
-    }
-
-    private var confirmDialogMessage: String {
-        if isBatchMode {
-            let names = model.checkedApps.prefix(5).map(\.name).joined(separator: ", ")
-            let suffix = model.checkedApps.count > 5 ? " ve diğerleri" : ""
-            return "\(names)\(suffix) (\(model.batchTotalSize.formattedBytes)), arka plan servisleri ve Oturum Açma Öğeleri kayıtlarıyla birlikte kalıcı olarak silinecek."
-        }
-        let name = model.activeTargetApps.first?.name ?? model.selectedApp?.name ?? "Uygulama"
-        return "\(name) ile ilişkili tüm dosyalar, arka plan servisleri ve Oturum Açma Öğeleri izleri geri alınamaz şekilde silinecek."
-    }
-
-    private func executeConfirmedAction() {
-        Task {
-            if isBatchMode {
-                await model.uninstallApps(model.checkedApps, permanently: model.permanentDelete)
-            } else if mode == .uninstall {
-                await model.uninstallApps(model.activeTargetApps, permanently: model.permanentDelete)
-            } else if let app = model.selectedApp {
-                await model.resetSelectedLeftovers(for: app, permanently: model.permanentDelete)
-            }
-        }
+    private func requestConfirmation(reset: Bool) {
+        guard let plan = model.makePlan(reset: reset) else { return }
+        pendingPlan = plan
+        confirmAction = true
     }
 
     // MARK: - Üst Çubuk
@@ -152,7 +123,7 @@ struct UninstallerView: View {
                             .background(Capsule().fill(Theme.selectedFill).overlay(Capsule().strokeBorder(Theme.selectedStroke, lineWidth: 1)))
                         }
                     }
-                    Text("Kutucukları işaretleyerek tek veya birden fazla uygulamayı zerre kalıntı bırakmadan yok edin")
+                    Text("Kaldırılacak uygulamaları ve ilişkili verileri seçin.")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.subtleText)
                 }
@@ -251,7 +222,7 @@ struct UninstallerView: View {
                 ScrollView {
                     LazyVStack(spacing: 5) {
                         ForEach(displayedApps) { app in
-                            let isFocused = model.selectedID == app.id
+                            let isFocused = model.selectedApp?.id == app.id
                             let isChecked = model.checkedIDs.contains(app.id)
 
                             HStack(spacing: 10) {
@@ -270,7 +241,7 @@ struct UninstallerView: View {
                                         .frame(width: 20)
                                 }
 
-                                if let icon = app.icon {
+                                if let icon = model.icons[app.id] {
                                     Image(nsImage: icon)
                                         .resizable()
                                         .frame(width: 32, height: 32)
@@ -339,10 +310,10 @@ struct UninstallerView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("\(model.checkedApps.count) Uygulama Kökten Silinmeye Hazır")
+                    Text("\(model.checkedApps.count) Uygulama Seçildi")
                         .font(.system(size: 21, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
-                    Text("Toplam Açılacak Alan: \(model.batchTotalSize.formattedBytes) · \(model.batchLeftoverCount) ek sistem kalıntısı dahil")
+                    Text("Toplam boyut \(model.batchTotalSize.formattedBytes) · \(model.batchLeftoverCount) ek sistem kalıntısı dahil")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.skyBlue)
                 }
@@ -373,7 +344,7 @@ struct UninstallerView: View {
                         let totalForApp = (app.size ?? 0) + model.leftoversSelectedSize(for: app.id)
 
                         HStack(spacing: 12) {
-                            if let icon = app.icon {
+                            if let icon = model.icons[app.id] {
                                 Image(nsImage: icon)
                                     .resizable()
                                     .frame(width: 38, height: 38)
@@ -418,16 +389,12 @@ struct UninstallerView: View {
             HStack {
                 Spacer()
                 OrbActionButton(
-                    title: "Tümünü\nYok Et",
+                    title: model.permanentDelete ? "Tümünü\nSil" : "Çöp’e\nTaşı",
                     colors: colors,
                     isBusy: model.working,
-                    isDisabled: !model.scanningAppIDs.isEmpty
+                    isDisabled: model.loading || !model.scanningAppIDs.isEmpty || model.checkedApps.contains { model.leftoversByApp[$0.id] == nil }
                 ) {
-                    if model.permanentDelete {
-                        confirmAction = true
-                    } else {
-                        executeConfirmedAction()
-                    }
+                    requestConfirmation(reset: false)
                 }
                 Spacer()
             }
@@ -438,13 +405,13 @@ struct UninstallerView: View {
 
     private func singleAppDetailView(_ app: AppInfo) -> some View {
         let appLeftovers = model.leftovers(for: app.id)
-        let finding = model.scanningAppIDs.contains(app.id)
+        let finding = model.scanningAppIDs.contains(app.id) || model.leftoversByApp[app.id] == nil
         let selectedLeftSize = model.leftoversSelectedSize(for: app.id)
 
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 14) {
-                    if let icon = app.icon {
+                    if let icon = model.icons[app.id] {
                         Image(nsImage: icon)
                             .resizable()
                             .frame(width: 56, height: 56)
@@ -483,8 +450,8 @@ struct UninstallerView: View {
             Divider().overlay(Color.white.opacity(0.10))
 
             Text(mode == .uninstall
-                 ? "Ana paket, tüm gizli klasörler, arka plan servisleri ve Oturum Açma Öğeleri kaydı tamamen yok edilir:"
-                 : "Uygulamanın kendisi korunur; yalnızca seçili önbellek, servis ve ayar dosyaları sıfırlanır:")
+                 ? "Ana paket ve seçili kalıntılar kaldırılır. Tercih dosyalarını ayrıca işaretleyin."
+                 : "Ana paket korunur. Yalnız seçili veriler kaldırılır.")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.subtleText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -589,13 +556,9 @@ struct UninstallerView: View {
                     title: mode == .uninstall ? (model.permanentDelete ? "Yok Et" : "Kaldır") : "Sıfırla",
                     colors: colors,
                     isBusy: model.working,
-                    isDisabled: finding || (mode == .reset && selectedLeftSize == 0) || (mode == .uninstall && app.isSIPProtected)
+                    isDisabled: finding || (mode == .reset && !appLeftovers.contains(where: \.selected)) || (mode == .uninstall && app.isSIPProtected)
                 ) {
-                    if model.permanentDelete {
-                        confirmAction = true
-                    } else {
-                        executeConfirmedAction()
-                    }
+                    requestConfirmation(reset: mode == .reset)
                 }
                 Spacer()
             }

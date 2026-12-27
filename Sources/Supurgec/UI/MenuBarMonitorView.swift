@@ -12,7 +12,6 @@ struct MenuBarMonitorView: View {
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ObservedObject var monitor = SystemMonitor.shared
-    @ObservedObject var fanService = FanThermalService.shared
     var onOpenMainWindow: (NavModule?) -> Void
 
     @ViewState private var page: Page = .overview
@@ -20,6 +19,7 @@ struct MenuBarMonitorView: View {
     @ViewState private var confirmingTrashEmpty = false
     @ViewState private var freeingRAM = false
     @ViewState private var emptyingTrash = false
+    @ViewState private var trashErrorNotice: String? = nil
     @ViewState private var hoveredID: String? = nil
 
     private let cardBg = Theme.cardSolid
@@ -126,14 +126,16 @@ struct MenuBarMonitorView: View {
                     HStack(spacing: 8) {
                         SemanticIconBadge(symbol: "fanblades.fill", tint: Theme.warningAmber, boxSize: 24, iconSize: 12, cornerRadius: 6)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(String(format: "CPU %.0f°C · GPU %.0f°C", monitor.cpuTemperature, monitor.gpuTemperature))
+                            let cpuText = monitor.cpuTemperature.map { String(format: "%.0f°C", $0) } ?? "—"
+                            let gpuText = monitor.gpuTemperature.map { String(format: "%.0f°C", $0) } ?? "—"
+                            Text("CPU \(cpuText) · GPU \(gpuText)")
                                 .font(.system(size: 11.5, weight: .bold, design: .rounded))
                                 .foregroundStyle(Theme.primaryText)
                                 .monospacedDigit()
                             Text(monitor.fans.first.map {
                                 $0.actualRPM > 50
-                                    ? String(format: "%.0f RPM (%@)", $0.actualRPM, fanService.isManualMode ? "Manuel" : "Otomatik")
-                                    : (fanService.isManualMode ? "0 RPM (Manuel)" : "Fan: 0 RPM (Sessiz)")
+                                    ? String(format: "%.0f RPM (%@)", $0.actualRPM, $0.isManualMode ? "Manuel" : "Otomatik")
+                                    : ($0.isManualMode ? "0 RPM (Manuel)" : "Fan: 0 RPM (Sessiz)")
                             } ?? "Termal İzleyici")
                                 .font(.system(size: 10))
                                 .foregroundStyle(Theme.subtleText)
@@ -148,7 +150,7 @@ struct MenuBarMonitorView: View {
 
                 HStack(spacing: 4) {
                     ForEach([("Oto", FanControlPreset.auto), ("%50", .balanced), ("Maks", .turbo)], id: \.0) { label, preset in
-                        let active = fanService.activeProfile == preset
+                        let active = monitor.activeFanPreset == preset
                         Button {
                             monitor.applyFanPreset(preset)
                         } label: {
@@ -164,7 +166,7 @@ struct MenuBarMonitorView: View {
                                 )
                         }
                         .buttonStyle(.plain)
-                        .disabled(monitor.isApplyingFanControl)
+                        .disabled(monitor.isApplyingFanControl || (preset != .auto && monitor.manualFanControlBlocked))
                     }
                 }
             }
@@ -218,6 +220,28 @@ struct MenuBarMonitorView: View {
                                 .padding(.horizontal, 11)
                                 .padding(.vertical, 4)
                                 .background(Capsule().fill(Theme.dangerRed.opacity(0.88)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.top, 2)
+                }
+
+                if let err = trashErrorNotice {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Theme.warningAmber)
+                        Text(err)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Theme.warningAmber)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Button {
+                            trashErrorNotice = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(Theme.subtleText)
                         }
                         .buttonStyle(.plain)
                     }
@@ -308,13 +332,14 @@ struct MenuBarMonitorView: View {
             return "Kontrol ediliyor…"
         case .empty:
             return "Boş"
-        case .items(let count, let bytes):
+        case .items(let count, let bytes, let partial):
+            if partial { return "\(count) öğe · Kısmi erişim" }
             if bytes > 0 {
                 return "\(count) öğe · \(bytes.formattedBytes)"
             }
             return "\(count) öğe dolu"
         case .permissionNeeded:
-            return "Görmek için Finder izni gerekli"
+            return "Erişim kısıtlı · Tam Disk Erişimi'ni kontrol edin"
         }
     }
 
@@ -339,7 +364,7 @@ struct MenuBarMonitorView: View {
             }
         case .permissionNeeded:
             Button {
-                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
                     NSWorkspace.shared.open(url)
                 }
             } label: {
@@ -530,9 +555,9 @@ struct MenuBarMonitorView: View {
             }
 
             Text(
-                monitor.lastSpeedTest != nil
-                    ? String(format: "Son test: ↓%.0f / ↑%.0f Mbps", monitor.lastSpeedTest!.downloadMbps, monitor.lastSpeedTest!.uploadMbps)
-                    : "Canlı trafik ve hız testi"
+                monitor.lastSpeedTest.map {
+                    String(format: "Son test: ↓%.0f / ↑%.0f Mbps", $0.downloadMbps, $0.uploadMbps)
+                } ?? (monitor.speedTestError ?? "Canlı trafik ve hız testi")
             )
             .font(.system(size: 10.5))
             .foregroundStyle(Theme.subtleText)
@@ -807,9 +832,9 @@ struct MenuBarMonitorView: View {
                         .frame(height: 44)
 
                         HStack {
-                            Text("Oturum Toplamı: ↓ \(Int64(monitor.totalNetIn).formattedBytes)")
+                            Text("Oturum Toplamı: ↓ \(Int64(clamping: monitor.totalNetIn).formattedBytes)")
                             Spacer()
-                            Text("↑ \(Int64(monitor.totalNetOut).formattedBytes)")
+                            Text("↑ \(Int64(clamping: monitor.totalNetOut).formattedBytes)")
                         }
                         .font(.system(size: 10.5))
                         .foregroundStyle(Theme.faintText)
@@ -1148,9 +1173,11 @@ struct MenuBarMonitorView: View {
 
     private func emptyTrash() {
         emptyingTrash = true
+        trashErrorNotice = nil
         Task {
-            _ = await TrashService.empty()
+            let outcome = await TrashService.empty()
             emptyingTrash = false
+            trashErrorNotice = outcome.userErrorMessage
             refreshTrash()
             monitor.updateFull()
         }

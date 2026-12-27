@@ -2,6 +2,34 @@ import Foundation
 import AppKit
 import SwiftUI
 import Darwin
+import SystemConfiguration
+
+struct NetworkSession {
+    struct Counters {
+        let index: UInt16
+        let inB: UInt64
+        let outB: UInt64
+    }
+
+    private var previous: [String: Counters] = [:]
+    private var previousTime: TimeInterval?
+    private(set) var received: UInt64 = 0
+    private(set) var sent: UInt64 = 0
+
+    mutating func sample(_ current: [String: Counters], at now: TimeInterval) -> (down: Double, up: Double) {
+        defer { previous = current; previousTime = now }
+        guard let then = previousTime, now > then else { return (0, 0) }
+        let startIn = received
+        let startOut = sent
+        for (name, value) in current {
+            guard let old = previous[name], value.index == old.index,
+                  value.inB >= old.inB, value.outB >= old.outB else { continue }
+            received += min(UInt64.max - received, value.inB - old.inB)
+            sent += min(UInt64.max - sent, value.outB - old.outB)
+        }
+        return (Double(received - startIn) / (now - then), Double(sent - startOut) / (now - then))
+    }
+}
 
 struct TopConsumer: Identifiable {
     let pid: Int32
@@ -10,7 +38,7 @@ struct TopConsumer: Identifiable {
     let cpu: Double
     let memoryBytes: Int64
     var icon: NSImage?
-    var id: String { name }
+    let id: String
 }
 
 struct SpeedTestResult {
@@ -72,8 +100,10 @@ final class SystemMonitor: ObservableObject {
     @Published var totalNetIn: UInt64 = 0
     @Published var totalNetOut: UInt64 = 0
     @Published var localIP: String = "—"
-    @Published var activeInterface: String = "en0"
-    @Published var vpnTunnelActive: Bool = false
+    @Published private(set) var activeInterface: String = "—"
+    @Published private(set) var activeVPNInterfaces: [String] = []
+    @Published private(set) var networkRevision: UInt64 = 0
+    var vpnTunnelActive: Bool { !activeVPNInterfaces.isEmpty }
     @Published var netInHistory: [Double] = Array(repeating: 0, count: 60)
     @Published var netOutHistory: [Double] = Array(repeating: 0, count: 60)
     @Published var peakNetIn: Double = 1024
@@ -82,17 +112,30 @@ final class SystemMonitor: ObservableObject {
     @Published var cpuHistory: [Double] = Array(repeating: 0, count: 60)
 
     // Canlı Sıcaklık ve Fan Verileri (AppleSMC & IOHIDEventSystem)
-    @Published var cpuTemperature: Double = 0
-    @Published var cpuMaxTemperature: Double = 0
-    @Published var gpuTemperature: Double = 0
-    @Published var ssdTemperature: Double = 0
-    @Published var batteryTemperature: Double = 0
+    @Published var cpuTemperature: Double? = nil
+    @Published var cpuMaxTemperature: Double? = nil
+    @Published var gpuTemperature: Double? = nil
+    @Published var ssdTemperature: Double? = nil
+    @Published var batteryTemperature: Double? = nil
     @Published var thermalSensors: [ThermalSensorReading] = []
     @Published var fans: [FanReading] = []
-    @Published var cpuTempHistory: [Double] = Array(repeating: 40, count: 60)
-    @Published var gpuTempHistory: [Double] = Array(repeating: 38, count: 60)
-    @Published var activeFanPreset: FanControlPreset = .auto
-    @Published var isApplyingFanControl: Bool = false
+    @Published var cpuTempHistory: [Double] = []
+    @Published var gpuTempHistory: [Double] = []
+    @Published private(set) var activeFanPreset: FanControlPreset?
+    @Published private var commandTask: Task<Void, Never>?
+    @Published private var emergencyTask: Task<Void, Never>?
+    @Published private(set) var revokingHelper = false
+    @Published private var stopping = false
+    @Published private var thermalGuard = FanThermalGuard()
+    @Published private var manualLock: Bool?
+    @Published private var requiresAuto = false
+    private var lastConfirmedManualLock = false
+    private var writingManualTarget = false
+
+    var isApplyingFanControl: Bool { commandTask != nil || emergencyTask != nil }
+    var manualFanControlBlocked: Bool {
+        thermalGuard.blocked || manualLock == nil || requiresAuto || emergencyTask != nil || stopping || revokingHelper
+    }
     @Published var fanControlMessage: String?
 
     // Süpürgeç anlık işlem ve öz tüketim verileri
@@ -103,7 +146,6 @@ final class SystemMonitor: ObservableObject {
     @Published var selfDiskReadBytes: UInt64 = 0
     @Published var selfDiskWriteBytes: UInt64 = 0
     @Published var selfDiskSpeedBps: Double = 0
-    @Published var selfGPUActive: Bool = false
 
     // Kararlı en çok kaynak kullanan uygulamalar
     @Published var topCPUConsumers: [TopConsumer] = []
@@ -203,16 +245,19 @@ final class SystemMonitor: ObservableObject {
 
     private var activeTaskStack: [String] = []
     private var clearBannerTask: Task<Void, Never>?
-    private var prevTicks: (user: Double, system: Double, idle: Double, nice: Double)?
-    private var prevCoreTicks: [(user: Double, system: Double, idle: Double)] = []
-    private var prevNet: (inB: UInt64, outB: UInt64, at: Date)?
+    private var prevTicks: (user: UInt32, system: UInt32, idle: UInt32, nice: UInt32)?
+    private var prevCoreTicks: [(user: UInt32, system: UInt32, idle: UInt32, nice: UInt32)] = []
+    private var networkSession = NetworkSession()
+    private var netDynamicStore: SCDynamicStore?
+    private var pendingNetworkChange: Task<Void, Never>?
     private var prevSelfUsage: (cpuSec: Double, diskIO: UInt64, at: Date)?
     private var timer: Timer?
+    private static let thermalSampleQueue = DispatchQueue(label: "com.eso.supurgec.thermal-sample", qos: .utility)
     private var activeConsumers = 0
+    private var isSamplingThermal = false
     private var isSamplingConsumers = false
     private var isSamplingNetworkConsumers = false
-    private var lastFanCommandAt: Date = .distantPast
-    private var lastEmergencyFanRevertAt: Date = .distantPast
+    private var lastThermalSample = -Double.infinity
 
     private enum PendingFanAction {
         case preset(FanControlPreset)
@@ -222,18 +267,18 @@ final class SystemMonitor: ObservableObject {
     private var fanSliderDebounce: Task<Void, Never>?
 
     private init() {
+        observeNetworkChanges()
         updateFull()
         scheduleTimer()
     }
 
     // MARK: - Merkezi İşlem Durumu (Neye Göre Aktif / Hazır)
 
-    func beginTask(_ title: String, gpuAnimated: Bool = false) {
+    func beginTask(_ title: String) {
         clearBannerTask?.cancel()
         activeTaskStack.append(title)
         currentActivity = title
         isBusyTaskRunning = true
-        if gpuAnimated { selfGPUActive = true }
     }
 
     func updateTask(_ title: String) {
@@ -252,7 +297,6 @@ final class SystemMonitor: ObservableObject {
             currentActivity = current
             isBusyTaskRunning = true
         } else {
-            selfGPUActive = false
             isBusyTaskRunning = false
             if let notice = completionNotice {
                 currentActivity = notice
@@ -289,15 +333,27 @@ final class SystemMonitor: ObservableObject {
         scheduleTimer()
     }
 
+    private var needsFanMonitoring: Bool {
+        manualLock != false || isApplyingFanControl || requiresAuto || (thermalGuard.blocked && cpuMaxTemperature != nil)
+    }
+
     private func scheduleTimer() {
-        timer?.invalidate()
-        let base = MenuBarSettings.shared.refreshInterval
+        let settings = MenuBarSettings.shared
         let detailed = activeConsumers > 0
+        guard !stopping, detailed || settings.showCPU || settings.needsBackgroundMemoryOrNet || needsFanMonitoring else {
+            timer?.invalidate()
+            timer = nil
+            return
+        }
+        let base = settings.refreshInterval
         let interval: TimeInterval = detailed ? base : max(base, 3.0)
+        let tolerance = detailed ? 0.25 : 1.0
+        if let timer, timer.isValid, timer.timeInterval == interval, timer.tolerance == tolerance { return }
+        timer?.invalidate()
 
         let t = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.timer != nil else { return }
                 if self.activeConsumers > 0 {
                     self.updateFull()
                 } else {
@@ -305,7 +361,7 @@ final class SystemMonitor: ObservableObject {
                 }
             }
         }
-        t.tolerance = detailed ? 0.25 : 1.0
+        t.tolerance = tolerance
         timer = t
     }
 
@@ -334,9 +390,8 @@ final class SystemMonitor: ObservableObject {
             readDisk()
             changed = true
         }
-        if settings.showTemperature {
-            readThermalAndFans()
-            changed = true
+        if settings.showTemperature || needsFanMonitoring {
+            readThermalAndFans(notifyMenuBar: settings.showTemperature)
         }
         if changed {
             menuBarTick &+= 1
@@ -375,72 +430,135 @@ final class SystemMonitor: ObservableObject {
         menuBarTick &+= 1
     }
 
-    // MARK: - Sıcaklık ve Fan Okuma / Kontrol (Macs Fan Control Benzeri)
+    // MARK: - Sıcaklık ve Fan Okuma / Kontrol (Arka Plan Kuyruğunda — @MainActor Bloklamaz!)
 
-    func readThermalAndFans() {
-        let snap = ThermalHardwareReader.sample()
-        let fanService = FanThermalService.shared
+    /// ~90 SMC çekirdek çağrısını ve IOHID okumalarını arka plan kuyruğunda çalıştırır; boşta veya çakışan çağrılarda kuyruk biriktirmez.
+    func readThermalAndFans(notifyMenuBar: Bool = false) {
+        guard !isSamplingThermal else { return }
+        isSamplingThermal = true
+        Self.thermalSampleQueue.async { [weak self] in
+            let snap = ThermalHardwareReader.sample()
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isSamplingThermal = false
+                self.applyThermalSnapshot(snap, notifyMenuBar: notifyMenuBar)
+            }
+        }
+    }
+
+    /// Fan hızı değişimi sonrasında güncel SMC durumunu asenkron olarak bekleyip uygular.
+    func refreshThermalAndFansAsync() async {
+        let snap = await withCheckedContinuation { continuation in
+            Self.thermalSampleQueue.async {
+                continuation.resume(returning: ThermalHardwareReader.sample())
+            }
+        }
+        applyThermalSnapshot(snap, notifyMenuBar: MenuBarSettings.shared.showTemperature)
+    }
+
+    private func applyThermalSnapshot(_ snap: ThermalHardwareReader.Snapshot, notifyMenuBar: Bool) {
+        guard snap.sampledAt > lastThermalSample else { return }
+        defer { scheduleTimer() }
+        lastThermalSample = snap.sampledAt
         cpuTemperature = snap.cpuAverage
         cpuMaxTemperature = snap.cpuMax
         gpuTemperature = snap.gpuAverage
         ssdTemperature = snap.ssdTemp
         batteryTemperature = snap.batteryTemp
         thermalSensors = snap.sensors
-        fans = snap.fans.map { fan in
-            FanReading(
-                id: fan.id,
-                name: fan.name,
-                actualRPM: fan.actualRPM,
-                minRPM: fan.minRPM,
-                maxRPM: fan.maxRPM,
-                targetRPM: fanService.isManualMode ? fanService.effectiveTargetRPM(for: fan) : fan.targetRPM,
-                isManualMode: fanService.isManualMode
-            )
+        fans = snap.fans
+        activeFanPreset = .observed(in: snap.fans, locked: snap.manualLock)
+        manualLock = snap.manualLock
+        if let manualLock { lastConfirmedManualLock = manualLock }
+        thermalGuard.update(peak: snap.cpuMax)
+
+        if let cpuAvg = snap.cpuAverage {
+            cpuTempHistory.append(cpuAvg)
+            if cpuTempHistory.count > 60 { cpuTempHistory.removeFirst() }
+        }
+        if let gpuAvg = snap.gpuAverage {
+            gpuTempHistory.append(gpuAvg)
+            if gpuTempHistory.count > 60 { gpuTempHistory.removeFirst() }
         }
 
-        cpuTempHistory.append(snap.cpuAverage)
-        if cpuTempHistory.count > 60 { cpuTempHistory.removeFirst() }
-        gpuTempHistory.append(snap.gpuAverage)
-        if gpuTempHistory.count > 60 { gpuTempHistory.removeFirst() }
-    }
+        if notifyMenuBar {
+            menuBarTick &+= 1
+        }
 
-    private func syncFansWithProfile() {
-        let fanService = FanThermalService.shared
-        activeFanPreset = fanService.activeProfile
-        fans = fans.map { fan in
-            FanReading(
-                id: fan.id,
-                name: fan.name,
-                actualRPM: fan.actualRPM,
-                minRPM: fan.minRPM,
-                maxRPM: fan.maxRPM,
-                targetRPM: fanService.isManualMode ? fanService.effectiveTargetRPM(for: fan) : fan.targetRPM,
-                isManualMode: fanService.isManualMode
-            )
+        guard !stopping else { return }
+        if thermalGuard.blocked {
+            let wasApplying = writingManualTarget && commandTask?.isCancelled == false
+            cancelFanCommands(keepAutomatic: true)
+            if lastConfirmedManualLock || wasApplying {
+                requiresAuto = true
+            }
+        }
+        if requiresAuto && emergencyTask == nil {
+            if manualLock == false && commandTask == nil {
+                requiresAuto = false
+            } else {
+                triggerEmergencyThermalAutoRevert()
+            }
         }
     }
 
-    /// Fan paneli açıldığında çağrılır: kilidi (F%dMd = 1) arka planda önceden çözer,
-    /// böylece kullanıcı hedef seçtiğinde geçiş anında olur.
-    func prepareFanControl() {
-        Shell.preunlockFanControl()
+    private func cancelFanCommands(keepAutomatic: Bool = false) {
+        fanSliderDebounce?.cancel()
+        fanSliderDebounce = nil
+        pendingFanAction = nil
+        if !keepAutomatic || writingManualTarget { commandTask?.cancel() }
+    }
+
+    /// Acil dönüş, bekleyen bir parola penceresinin veya kaydırıcı komutunun arkasında beklemez.
+    private func triggerEmergencyThermalAutoRevert() {
+        guard !stopping, emergencyTask == nil else { return }
+        let reason = cpuMaxTemperature.map { String(format: "CPU %.0f°C", $0) } ?? "CPU sıcaklığı okunamadı"
+        fanControlMessage = "⚠️ \(reason). Fanlar otomatik moda alınıyor."
+        emergencyTask = Task {
+            let restored = await Shell.restoreAutomaticFans(force: true)
+            await refreshThermalAndFansAsync()
+            // Başarısız dönüşü aynı çağrı zincirinde tekrarlama. Sonraki ölçüm yeniden deneyecek.
+            requiresAuto = manualLock != false
+            fanControlMessage = restored && !requiresAuto
+                ? "⚠️ \(reason). Otomatik fan kontrolü doğrulandı."
+                : "⚠️ \(reason). Otomatik fan kontrolü doğrulanamadı."
+            emergencyTask = nil
+            scheduleTimer()
+        }
+    }
+
+    func stopFanCommandsForExit() -> Bool {
+        stopping = true
+        scheduleTimer()
+        cancelFanCommands()
+        return isApplyingFanControl || lastConfirmedManualLock || requiresAuto
+    }
+
+    func revokeHelperAuthorization() async -> Bool {
+        guard !stopping, !revokingHelper else { return false }
+        revokingHelper = true
+        defer { revokingHelper = false }
+        cancelFanCommands()
+        let ok = await Shell.revokeHelperAuthorization()
+        await refreshThermalAndFansAsync()
+        return ok
     }
 
     func applyFanPreset(_ preset: FanControlPreset) {
-        guard preset != .custom else { return }
-        FanThermalService.shared.selectProfile(preset, fans: fans)
-        syncFansWithProfile()
+        guard !stopping, !revokingHelper, preset != .custom, emergencyTask == nil,
+              preset == .auto || (!manualFanControlBlocked && !fans.isEmpty) else { return }
+        fanSliderDebounce?.cancel()
         pendingFanAction = .preset(preset)
         drainPendingFanActions()
     }
 
     func setCustomFanRPM(fanIndex: Int, rpm: Double) {
         fanSliderDebounce?.cancel()
-        fanSliderDebounce = nil
-        let targetInt = Int(rpm.rounded())
-        FanThermalService.shared.selectCustomRPM(fanIndex: fanIndex, rpm: Double(targetInt), fans: fans)
-        syncFansWithProfile()
-        pendingFanAction = .customRPM(fanIndex: fanIndex, rpm: Double(targetInt))
+        guard !manualFanControlBlocked, rpm.isFinite,
+              let fan = fans.first(where: { $0.id == fanIndex }),
+              (fan.minRPM...fan.maxRPM).contains(rpm) else { return }
+        let target = min(fan.maxRPM, max(fan.minRPM, rpm.rounded()))
+        pendingFanAction = .customRPM(fanIndex: fanIndex, rpm: target)
         drainPendingFanActions()
     }
 
@@ -448,6 +566,7 @@ final class SystemMonitor: ObservableObject {
     /// yalnızca son değeri uygular (Stats gibi seri ve akıcı his).
     func setCustomFanRPMDebounced(fanIndex: Int, rpm: Double) {
         fanSliderDebounce?.cancel()
+        guard !manualFanControlBlocked else { return }
         fanSliderDebounce = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(140))
             guard !Task.isCancelled else { return }
@@ -456,78 +575,90 @@ final class SystemMonitor: ObservableObject {
     }
 
     private func drainPendingFanActions() {
-        guard !isApplyingFanControl, pendingFanAction != nil else { return }
-        isApplyingFanControl = true
+        guard !stopping, !revokingHelper, !isApplyingFanControl, pendingFanAction != nil else { return }
         fanControlMessage = nil
-        lastFanCommandAt = Date()
         beginTask("Fan hızı uygulanıyor…")
-
-        Task {
-            var lastStatus: Int32 = 0
-            var lastSuccessNotice = "✓ Fan hızı güncellendi"
-            var lastBanner = "✓ Fan hızı güncellendi."
-
-            while let action = self.pendingFanAction {
-                self.pendingFanAction = nil
-                self.lastFanCommandAt = Date()
-
+        commandTask = Task {
+            defer {
+                writingManualTarget = false
+                commandTask = nil
+                scheduleTimer()
+                endTask()
+                if !stopping && !revokingHelper { drainPendingFanActions() }
+            }
+            while !Task.isCancelled, let action = pendingFanAction {
+                pendingFanAction = nil
+                let args: [String]
                 switch action {
                 case .preset(let preset):
-                    self.updateTask("Fan: \(preset.title) uygulanıyor…")
+                    guard preset == .auto || !manualFanControlBlocked else { continue }
+                    updateTask("Fan: \(preset.title) uygulanıyor…")
                     switch preset {
-                    case .auto:
-                        lastStatus = await Shell.runSMCFanCommandPasswordlessOrSetup(args: ["auto"])
-                    case .silent:
-                        lastStatus = await Shell.runSMCFanCommandPasswordlessOrSetup(args: ["setall", "0.0"])
-                    case .balanced:
-                        lastStatus = await Shell.runSMCFanCommandPasswordlessOrSetup(args: ["setall", "0.50"])
-                    case .turbo:
-                        lastStatus = await Shell.runSMCFanCommandPasswordlessOrSetup(args: ["setall", "1.0"])
-                    case .custom:
-                        lastStatus = 0
+                    case .auto: args = ["auto"]
+                    case .silent: args = ["setall", "0"]
+                    case .balanced: args = ["setall", "0.5"]
+                    case .turbo: args = ["setall", "1"]
+                    case .custom: continue
                     }
-                    lastSuccessNotice = "✓ Fan: \(preset.title)"
-                    lastBanner = "✓ Fan modu '\(preset.title)' olarak ayarlandı."
-
-                case .customRPM(let fanIndex, let rpm):
-                    let targetInt = Int(rpm.rounded())
-                    self.updateTask("Fan \(fanIndex + 1): \(targetInt) RPM ayarlanıyor…")
-                    lastStatus = await Shell.runSMCFanCommandPasswordlessOrSetup(args: ["set", "\(fanIndex)", "\(targetInt)"])
-                    lastSuccessNotice = "✓ Fan \(targetInt) RPM"
-                    lastBanner = "✓ Fan hedef hızı \(targetInt) RPM olarak ayarlandı (fan kademeli hızlanıyor)."
+                case .customRPM(let index, let rpm):
+                    guard !manualFanControlBlocked else { continue }
+                    args = ["set", String(index), String(rpm)]
                 }
-            }
-
-            self.lastFanCommandAt = Date()
-            self.isApplyingFanControl = false
-            self.readThermalAndFans()
-
-            if lastStatus == 0 {
-                self.fanControlMessage = lastBanner
-                self.endTask(lastSuccessNotice)
-            } else {
-                self.fanControlMessage = Self.fanStatusMessage(lastStatus)
-                self.endTask()
+                writingManualTarget = args != ["auto"]
+                let result = await Shell.runSMCFanCommandPasswordlessOrSetup(args: args)
+                guard result == .ok else {
+                    await refreshThermalAndFansAsync()
+                    guard !Task.isCancelled else { return }
+                    pendingFanAction = nil
+                    fanSliderDebounce?.cancel()
+                    fanControlMessage = Self.fanStatusMessage(result)
+                    return
+                }
+                let verified = await verifyFanAction(action)
+                guard !Task.isCancelled else { return }
+                fanControlMessage = verified ? "✓ Fan ayarı doğrulandı." : "Fan ayarı SMC üzerinden doğrulanamadı."
             }
         }
+        scheduleTimer()
     }
 
-    private static func fanStatusMessage(_ status: Int32) -> String {
+    private func verifyFanAction(_ action: PendingFanAction) async -> Bool {
+        // Komuttan önce sıraya giren bir sıcaklık örneği profil doğrulaması olamaz.
+        let completedAt = ProcessInfo.processInfo.systemUptime
+        for _ in 0..<4 {
+            do { try await Task.sleep(for: .milliseconds(40)) } catch { return false }
+            await refreshThermalAndFansAsync()
+            guard !Task.isCancelled, !stopping else { return false }
+            guard lastThermalSample > completedAt else { continue }
+            switch action {
+            case .preset(let preset):
+                if activeFanPreset == preset { return true }
+            case .customRPM(let index, let rpm):
+                if manualLock == true && fans.contains(where: {
+                    $0.id == index && $0.isManualMode && FanReading.matches($0.targetRPM, rpm)
+                }) { return true }
+            }
+        }
+        return false
+    }
+
+    private static func fanStatusMessage(_ status: FanCommandResult) -> String {
         switch status {
-        case -1:
-            return "Yönetici izni alınamadı. Fan kontrolü için macOS parolası gerekli."
-        case 1:
-            return "Fan komutu çalıştırılamadı. Yönetici yardımcısını yeniden kurmayı deneyin."
-        case 2:
-            return "AppleSMC bağlantısı kurulamadı. Bu Mac'te fan kontrolü desteklenmiyor olabilir."
-        case 3:
-            return "AppleSMC üzerinde aktif fan bulunamadı."
-        case 4:
-            return "Fan hedef anahtarı (F0Tg) okunamadı; bu modelde yazma desteklenmiyor."
-        case 5:
-            return "macOS fan yazımını reddetti (thermalmonitord koruması veya SMC kilidi). Fan otomatik modda kaldı."
-        default:
-            return "Fan hızı değiştirilemedi (SMC hata kodu \(status))."
+        case .ok: return "Fan ayarı doğrulandı."
+        case .setup: return "Fan yardımcısı kurulamadı veya yönetici izni iptal edildi."
+        case .start: return "Fan yardımcısı başlatılamadı. Yönetici yetkisini kontrol edin."
+        case .incompatible: return "Fan yardımcısının sürümü veya yanıtı uyumsuz. Yetkiyi yenileyin."
+        case .transport: return "Fan yardımcısından süresi içinde geçerli bir yanıt alınamadı."
+        case .peer: return "Fan yardımcısı istemci sürecini doğrulayamadı."
+        case .invalid: return "Geçersiz fan komutu."
+        case .noSMC: return "AppleSMC bağlantısı kurulamadı."
+        case .noFans: return "AppleSMC üzerinde aktif fan bulunamadı."
+        case .limits: return "Fan sınırları okunamadı veya hedef devir aralık dışında."
+        case .mode: return "Manuel fan modu doğrulanamadı (Ftst veya fan modu)."
+        case .write: return "SMC fan hedef devrini kabul etmedi."
+        case .readback: return "SMC üzerinden okunan fan modu veya hedef devri komutla eşleşmedi."
+        case .restore: return "Otomatik fan kontrolüne dönüş doğrulanamadı. Yardımcı yeniden deniyor."
+        case .thermal: return "Termal koruma etkin. Manuel fan komutu reddedildi."
         }
     }
 
@@ -557,14 +688,15 @@ final class SystemMonitor: ObservableObject {
                     name: g.name,
                     subtitle: g.helperCount > 1 ? "\(g.helperCount) süreç toplamı" : "",
                     cpu: g.cpu,
-                    memoryBytes: Int64(g.memoryMB * 1024 * 1024),
-                    icon: self.cachedIcon(for: g.bundlePath)
+                    memoryBytes: g.memoryBytes,
+                    icon: self.cachedIcon(for: g.bundlePath),
+                    id: g.id
                 )
             }
 
             self.topCPUConsumers = Array(
                 mapped.sorted {
-                    if abs($0.cpu - $1.cpu) > 0.25 { return $0.cpu > $1.cpu }
+                    if $0.cpu != $1.cpu { return $0.cpu > $1.cpu }
                     return $0.memoryBytes > $1.memoryBytes
                 }.prefix(6)
             )
@@ -599,7 +731,7 @@ final class SystemMonitor: ObservableObject {
             let sorted = apps.sorted {
                 let s0 = $0.activeSpeedBps >= 128 ? $0.activeSpeedBps : 0
                 let s1 = $1.activeSpeedBps >= 128 ? $1.activeSpeedBps : 0
-                if abs(s0 - s1) > 256 {
+                if s0 != s1 {
                     return s0 > s1
                 }
                 return $0.totalCombinedBytes > $1.totalCombinedBytes
@@ -623,6 +755,7 @@ final class SystemMonitor: ObservableObject {
 
     func runSpeedTest() {
         guard !speedTesting else { return }
+        lastSpeedTest = nil
         speedTesting = true
         speedTestError = nil
         beginTask("Ağ: Hız ve bufferbloat ölçülüyor…")
@@ -641,7 +774,7 @@ final class SystemMonitor: ObservableObject {
                 let rtt = (json["base_rtt"] as? NSNumber)?.doubleValue
                 let rpm = (json["responsiveness"] as? NSNumber)?.intValue
                     ?? (json["dl_responsiveness"] as? NSNumber)?.intValue
-                let iface = (json["interface_name"] as? String) ?? "en0"
+                let iface = (json["interface_name"] as? String) ?? "—"
 
                 if dlBits <= 0 && ulBits <= 0 {
                     return .failure(NSError(domain: "SpeedTest", code: -1,
@@ -727,17 +860,18 @@ final class SystemMonitor: ObservableObject {
         var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.stride / MemoryLayout<integer_t>.stride)
         let r = withUnsafeMutablePointer(to: &load) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count)
+                host_statistics(DarwinHost.port, HOST_CPU_LOAD_INFO, $0, &count)
             }
         }
         guard r == KERN_SUCCESS else { return (cpu, cpuUser, cpuSystem, cpuIdle) }
         let t = load.cpu_ticks
-        let now = (user: Double(t.0), system: Double(t.1), idle: Double(t.2), nice: Double(t.3))
+        let now = (user: UInt32(t.0), system: UInt32(t.1), idle: UInt32(t.2), nice: UInt32(t.3))
         defer { prevTicks = now }
         guard let p = prevTicks else { return (0, 0, 0, 1) }
-        let u = now.user - p.user + (now.nice - p.nice)
-        let s = now.system - p.system
-        let id = now.idle - p.idle
+        // UInt32 sayaç taşmasına (wrap-around) dayanıklı çıkarma (&-)
+        let u = Double(now.user &- p.user) + Double(now.nice &- p.nice)
+        let s = Double(now.system &- p.system)
+        let id = Double(now.idle &- p.idle)
         let total = u + s + id
         guard total > 0 else { return (0, 0, 0, 1) }
         return (
@@ -753,7 +887,7 @@ final class SystemMonitor: ObservableObject {
         var cpuInfo: processor_info_array_t?
         var numCpuInfo: mach_msg_type_number_t = 0
         let kr = host_processor_info(
-            mach_host_self(),
+            DarwinHost.port,
             PROCESSOR_CPU_LOAD_INFO,
             &numCPUsU,
             &cpuInfo,
@@ -766,23 +900,24 @@ final class SystemMonitor: ObservableObject {
         }
 
         let count = Int(numCPUsU)
-        var current: [(user: Double, system: Double, idle: Double)] = []
+        var current: [(user: UInt32, system: UInt32, idle: UInt32, nice: UInt32)] = []
         current.reserveCapacity(count)
         var loads: [Double] = []
         loads.reserveCapacity(count)
 
         for i in 0..<count {
             let base = Int(CPU_STATE_MAX) * i
-            let u = Double(info[base + Int(CPU_STATE_USER)]) + Double(info[base + Int(CPU_STATE_NICE)])
-            let s = Double(info[base + Int(CPU_STATE_SYSTEM)])
-            let id = Double(info[base + Int(CPU_STATE_IDLE)])
-            current.append((u, s, id))
+            let u = UInt32(bitPattern: info[base + Int(CPU_STATE_USER)])
+            let n = UInt32(bitPattern: info[base + Int(CPU_STATE_NICE)])
+            let s = UInt32(bitPattern: info[base + Int(CPU_STATE_SYSTEM)])
+            let id = UInt32(bitPattern: info[base + Int(CPU_STATE_IDLE)])
+            current.append((u, s, id, n))
 
             if prevCoreTicks.count == count {
                 let p = prevCoreTicks[i]
-                let du = u - p.user
-                let ds = s - p.system
-                let did = id - p.idle
+                let du = Double(u &- p.user) + Double(n &- p.nice)
+                let ds = Double(s &- p.system)
+                let did = Double(id &- p.idle)
                 let tot = du + ds + did
                 loads.append(tot > 0 ? min(max((du + ds) / tot, 0), 1) : 0)
             } else {
@@ -798,15 +933,21 @@ final class SystemMonitor: ObservableObject {
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
         let r = withUnsafeMutablePointer(to: &stats) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count)
+                host_statistics64(DarwinHost.port, HOST_VM_INFO64, $0, &count)
             }
         }
         guard r == KERN_SUCCESS else { return }
-        let page = Double(sysconf(_SC_PAGESIZE))
-        let purgeable = Double(stats.purgeable_count) * page
+        let page = Double(vm_kernel_page_size)
+        let internalPages = UInt64(stats.internal_page_count)
+        let purgeablePages = UInt64(stats.purgeable_count)
+        // XNU internal_page_count zaten purgeable_count içerir; Etkinlik Monitörü App Memory = internal - purgeable
+        let appPages = internalPages >= purgeablePages ? (internalPages - purgeablePages) : 0
+
+        let purgeable = Double(purgeablePages) * page
         let external = Double(stats.external_page_count) * page
-        let free = Double(stats.free_count) * page
-        let app = max(0, Double(stats.internal_page_count) * page)
+        let freePages = stats.free_count - min(stats.free_count, stats.speculative_count)
+        let free = Double(freePages) * page
+        let app = Double(appPages) * page
         let wired = Double(stats.wire_count) * page
         let compressed = Double(stats.compressor_page_count) * page
 
@@ -851,59 +992,169 @@ final class SystemMonitor: ObservableObject {
         }
     }
 
-    private func readNetwork() {
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return }
-        defer { freeifaddrs(ifaddr) }
-        var inB: UInt64 = 0, outB: UInt64 = 0
-        var detectedIP: String?
-        var detectedIF: String?
-        var hasVPN = false
+    /// Köprü, AirDrop/AWDL, Low-Latency WLAN, tünel ve sanal arayüzleri dışlayıp yalnızca fiziksel ağ arayüzlerini kabul eder.
+    private func observeNetworkChanges() {
+        guard let store = SCDynamicStoreCreate(nil, "com.eso.supurgec.network" as CFString, { _, _, _ in
+            Task { @MainActor in SystemMonitor.shared.networkChanged() }
+        }, nil) else { return }
+        let patterns = ["State:/Network/Global/.*", "State:/Network/Interface/.*/(IPv4|IPv6|Link)",
+                        "State:/Network/Service/.*/(IPv4|IPv6|DNS|PPP|IPSec)"]
+        guard SCDynamicStoreSetNotificationKeys(store, nil, patterns as CFArray),
+              SCDynamicStoreSetDispatchQueue(store, .main) else { return }
+        netDynamicStore = store
+    }
 
-        var ptr: UnsafeMutablePointer<ifaddrs>? = first
-        while let p = ptr {
-            let ifa = p.pointee
-            let name = String(cString: ifa.ifa_name)
-            if name.hasPrefix("en") || name.hasPrefix("pdp_ip") {
-                if let addr = ifa.ifa_addr {
-                    if addr.pointee.sa_family == UInt8(AF_LINK), let data = ifa.ifa_data {
-                        let d = data.assumingMemoryBound(to: if_data.self).pointee
-                        inB += UInt64(d.ifi_ibytes)
-                        outB += UInt64(d.ifi_obytes)
-                    } else if addr.pointee.sa_family == UInt8(AF_INET), detectedIP == nil {
-                        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                        if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
-                            let ip = String(cString: host)
-                            if !ip.hasPrefix("169.254.") {
-                                detectedIP = ip
-                                detectedIF = name
-                            }
+    private func networkChanged() {
+        pendingNetworkChange?.cancel()
+        pendingNetworkChange = Task {
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            guard !stopping else { return }
+            readNetwork()
+            networkRevision &+= 1
+            if MenuBarSettings.shared.showNetwork { menuBarTick &+= 1 }
+        }
+    }
+
+    private static func isPhysicalNetworkInterface(_ name: String) -> Bool {
+        let excludedPrefixes = [
+            "lo", "utun", "ppp", "ipsec", "bridge", "awdl", "llw", "ap",
+            "anpi", "gif", "stf", "XHC", "vmenet", "vmnet", "feth", "tap", "tun", "pktap"
+        ]
+        if excludedPrefixes.contains(where: { name.hasPrefix($0) }) {
+            return false
+        }
+        return name.hasPrefix("en") || name.hasPrefix("pdp_ip")
+    }
+
+    private func queryPrimarySystemInterface() -> String? {
+        for key in ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6"] {
+            if let dict = SCDynamicStoreCopyValue(netDynamicStore, key as CFString) as? [String: Any],
+               let primary = dict["PrimaryInterface"] as? String,
+               !primary.isEmpty {
+                return primary
+            }
+        }
+        return nil
+    }
+
+    /// `sysctl` + `NET_RT_IFLIST2` (`if_msghdr2` / `if_data64`) üzerinden 64-bit bayt sayaçlarını okur (4 GiB taşması yapmaz).
+    private static func readPhysicalInterfaceCounters64() -> [String: NetworkSession.Counters]? {
+        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
+        var needed: Int = 0
+        guard sysctl(&mib, 6, nil, &needed, nil, 0) == 0, needed > 0 else { return nil }
+
+        var buf = [UInt8](repeating: 0, count: needed + 2048)
+        var actualLen = buf.count
+        if sysctl(&mib, 6, &buf, &actualLen, nil, 0) != 0 {
+            guard errno == ENOMEM else { return nil }
+            needed = 0
+            guard sysctl(&mib, 6, nil, &needed, nil, 0) == 0, needed > 0 else { return nil }
+            buf = [UInt8](repeating: 0, count: needed + 4096)
+            actualLen = buf.count
+            guard sysctl(&mib, 6, &buf, &actualLen, nil, 0) == 0 else { return nil }
+        }
+        guard actualLen > 0 else { return nil }
+
+        var result: [String: NetworkSession.Counters] = [:]
+        let requiredUpFlags = Int32(IFF_UP | IFF_RUNNING)
+
+        buf.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            var offset = 0
+            while offset + MemoryLayout<if_msghdr>.size <= actualLen {
+                var hdr = if_msghdr()
+                memcpy(&hdr, base.advanced(by: offset), MemoryLayout<if_msghdr>.size)
+                let msgLen = Int(hdr.ifm_msglen)
+                guard msgLen > 0, offset + msgLen <= actualLen else { break }
+                defer { offset += msgLen }
+
+                guard hdr.ifm_type == UInt8(RTM_IFINFO2),
+                      msgLen >= MemoryLayout<if_msghdr2>.size else { continue }
+
+                var hdr2 = if_msghdr2()
+                memcpy(&hdr2, base.advanced(by: offset), MemoryLayout<if_msghdr2>.size)
+
+                let flags = hdr2.ifm_flags
+                guard (flags & requiredUpFlags) == requiredUpFlags,
+                      (flags & Int32(IFF_LOOPBACK)) == 0 else { continue }
+
+                var ifName: String? = nil
+                let sdlOffset = offset + MemoryLayout<if_msghdr2>.stride
+                if sdlOffset + MemoryLayout<sockaddr_dl>.size <= offset + msgLen {
+                    var sdl = sockaddr_dl()
+                    memcpy(&sdl, base.advanced(by: sdlOffset), MemoryLayout<sockaddr_dl>.size)
+                    if sdl.sdl_family == UInt8(AF_LINK), sdl.sdl_nlen > 0,
+                       let dataOffset = MemoryLayout<sockaddr_dl>.offset(of: \sockaddr_dl.sdl_data) {
+                        let nameStart = sdlOffset + dataOffset
+                        let nameLen = Int(sdl.sdl_nlen)
+                        if nameStart + nameLen <= offset + msgLen {
+                            let slice = UnsafeRawBufferPointer(start: base.advanced(by: nameStart), count: nameLen)
+                            ifName = String(decoding: slice, as: UTF8.self)
                         }
                     }
                 }
-            } else if name.hasPrefix("utun") || name.hasPrefix("ppp") || name.hasPrefix("ipsec") {
-                if let addr = ifa.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) {
-                    hasVPN = true
+                if ifName == nil && hdr2.ifm_index > 0 {
+                    var cName = [CChar](repeating: 0, count: Int(IFNAMSIZ) + 1)
+                    if if_indextoname(UInt32(hdr2.ifm_index), &cName) != nil {
+                        ifName = String(cString: cName)
+                    }
+                }
+
+                guard let name = ifName, Self.isPhysicalNetworkInterface(name) else { continue }
+                result[name] = .init(index: hdr2.ifm_index, inB: hdr2.ifm_data.ifi_ibytes,
+                                     outB: hdr2.ifm_data.ifi_obytes)
+            }
+        }
+        return result
+    }
+
+    private func readNetwork() {
+        // 1. IP adreslerini ve aktif VPN tüneli durumunu getifaddrs ile tespit et (VPN baytları toplama katılmaz)
+        var ipByInterface: [String: String] = [:]
+        var tunnels = Set<String>()
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        if getifaddrs(&ifaddr) == 0, let first = ifaddr {
+            defer { freeifaddrs(first) }
+            let upRunning = UInt32(IFF_UP | IFF_RUNNING)
+            var ptr: UnsafeMutablePointer<ifaddrs>? = first
+            while let p = ptr {
+                let ifa = p.pointee
+                ptr = ifa.ifa_next
+                guard ifa.ifa_flags & upRunning == upRunning, ifa.ifa_flags & UInt32(IFF_LOOPBACK) == 0,
+                      let addr = ifa.ifa_addr else { continue }
+                let family = Int32(addr.pointee.sa_family)
+                guard family == AF_INET || family == AF_INET6 else { continue }
+                let name = String(cString: ifa.ifa_name)
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count),
+                                  nil, 0, NI_NUMERICHOST) == 0 else { continue }
+                let ip = String(cString: host).lowercased()
+                // macOS boş utun aygıtlarına da bağlantı-yerel IPv6 adresi atar.
+                guard !ip.hasPrefix("169.254."), !ip.hasPrefix("127."), ip != "0.0.0.0",
+                      !ip.hasPrefix("fe80:"), ip != "::1", ip != "::" else { continue }
+                if Self.isPhysicalNetworkInterface(name) {
+                    if family == AF_INET || ipByInterface[name] == nil { ipByInterface[name] = ip }
+                } else if ["utun", "ppp", "ipsec", "tun"].contains(where: name.hasPrefix) {
+                    tunnels.insert(name)
                 }
             }
-            ptr = ifa.ifa_next
         }
-
-        totalNetIn = inB
-        totalNetOut = outB
-        vpnTunnelActive = hasVPN
-        if let detectedIP { localIP = detectedIP }
-        if let detectedIF { activeInterface = detectedIF }
-
-        let now = Date()
-        if let prev = prevNet {
-            let dt = now.timeIntervalSince(prev.at)
-            if dt > 0 {
-                netIn = inB >= prev.inB ? Double(inB - prev.inB) / dt : 0
-                netOut = outB >= prev.outB ? Double(outB - prev.outB) / dt : 0
-            }
+        activeVPNInterfaces = tunnels.sorted()
+        let counters = Self.readPhysicalInterfaceCounters64() ?? [:]
+        let measured: [String: NetworkSession.Counters]
+        if let primary = queryPrimarySystemInterface(), let value = counters[primary] {
+            measured = [primary: value]
+        } else {
+            measured = counters.filter { ipByInterface[$0.key] != nil }
         }
-        prevNet = (inB, outB, now)
+        let chosen = measured.keys.min()
+        activeInterface = chosen ?? "—"
+        localIP = chosen.flatMap { ipByInterface[$0] } ?? "—"
+        let rates = networkSession.sample(measured, at: ProcessInfo.processInfo.systemUptime)
+        netIn = rates.down
+        netOut = rates.up
+        totalNetIn = networkSession.received
+        totalNetOut = networkSession.sent
     }
 
     nonisolated private static func readSysctlString(_ key: String) -> String? {

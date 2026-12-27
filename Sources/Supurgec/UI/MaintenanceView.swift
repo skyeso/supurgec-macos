@@ -73,7 +73,7 @@ struct MaintenanceView: View {
                                                     .help("Yönetici izni gerektirir")
                                             }
                                         }
-                                        statusSubtitle(t.status)
+                                        statusSubtitle(t.status, exitCode: t.exitCode)
                                     }
                                     Spacer(minLength: 4)
                                     statusIcon(t.status)
@@ -174,7 +174,7 @@ struct MaintenanceView: View {
     }
 
     @ViewBuilder
-    private func statusSubtitle(_ status: MaintenanceTask.Status) -> some View {
+    private func statusSubtitle(_ status: MaintenanceTask.Status, exitCode: Int32?) -> some View {
         switch status {
         case .idle:
             Text("Hazır").font(.system(size: 11)).foregroundStyle(Theme.faintText)
@@ -183,7 +183,7 @@ struct MaintenanceView: View {
         case .done:
             Text("Tamamlandı").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.successGreen)
         case .failed:
-            Text("İptal edildi / Hata").font(.system(size: 11)).foregroundStyle(Theme.warningAmber)
+            Text(exitCode.map { "Hata · Çıkış kodu \($0)" } ?? "İptal edildi / Hata").font(.system(size: 11)).foregroundStyle(Theme.warningAmber)
         }
     }
 

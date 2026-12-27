@@ -162,7 +162,7 @@ struct MemoryMonitorDetailView: View {
         case .memory:
             return base.sorted { $0.memoryBytes != $1.memoryBytes ? $0.memoryBytes > $1.memoryBytes : $0.cpuPercent > $1.cpuPercent }
         case .cpu:
-            return base.sorted { abs($0.cpuPercent - $1.cpuPercent) > 0.05 ? $0.cpuPercent > $1.cpuPercent : $0.memoryBytes > $1.memoryBytes }
+            return base.sorted { $0.cpuPercent != $1.cpuPercent ? $0.cpuPercent > $1.cpuPercent : $0.memoryBytes > $1.memoryBytes }
         case .count:
             return base.sorted { $0.processCount != $1.processCount ? $0.processCount > $1.processCount : $0.memoryBytes > $1.memoryBytes }
         case .name:
@@ -181,7 +181,7 @@ struct MemoryMonitorDetailView: View {
         case .memory, .count:
             return base.sorted { $0.memoryBytes != $1.memoryBytes ? $0.memoryBytes > $1.memoryBytes : $0.cpuPercent > $1.cpuPercent }
         case .cpu:
-            return base.sorted { abs($0.cpuPercent - $1.cpuPercent) > 0.05 ? $0.cpuPercent > $1.cpuPercent : $0.memoryBytes > $1.memoryBytes }
+            return base.sorted { $0.cpuPercent != $1.cpuPercent ? $0.cpuPercent > $1.cpuPercent : $0.memoryBytes > $1.memoryBytes }
         case .name:
             return base.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         }
@@ -786,7 +786,7 @@ struct CPUMonitorDetailView: View {
         }
         switch sortBy {
         case .cpu:
-            return base.sorted { abs($0.cpuPercent - $1.cpuPercent) > 0.04 ? $0.cpuPercent > $1.cpuPercent : $0.cpuTotalSeconds > $1.cpuTotalSeconds }
+            return base.sorted { $0.cpuPercent != $1.cpuPercent ? $0.cpuPercent > $1.cpuPercent : $0.cpuTotalSeconds > $1.cpuTotalSeconds }
         case .cpuTime:
             return base.sorted { $0.cpuTotalSeconds > $1.cpuTotalSeconds }
         case .memory:
@@ -805,7 +805,7 @@ struct CPUMonitorDetailView: View {
         }
         switch sortBy {
         case .cpu:
-            return base.sorted { abs($0.cpuPercent - $1.cpuPercent) > 0.04 ? $0.cpuPercent > $1.cpuPercent : $0.cpuTotalSeconds > $1.cpuTotalSeconds }
+            return base.sorted { $0.cpuPercent != $1.cpuPercent ? $0.cpuPercent > $1.cpuPercent : $0.cpuTotalSeconds > $1.cpuTotalSeconds }
         case .cpuTime:
             return base.sorted { $0.cpuTotalSeconds > $1.cpuTotalSeconds }
         case .memory:
@@ -1278,6 +1278,8 @@ struct DiskMonitorDetailView: View {
 
     @ViewState private var selectedTab: Tab = .categories
     @ViewState private var emptyingTrash = false
+    @ViewState private var confirmEmptyTrash = false
+    @ViewState private var trashEmptyNotice: String? = nil
 
     private let palette: [Color] = [Theme.skyBlue, Theme.successGreen, Theme.warningAmber, Theme.dangerRed]
 
@@ -1285,10 +1287,11 @@ struct DiskMonitorDetailView: View {
         switch inspector.trashState {
         case .loading: return "Hesaplanıyor…"
         case .empty: return "Boş (0 B)"
-        case .items(let count, let bytes):
+        case .items(let count, let bytes, let partial):
+            if partial { return "\(count) öğe · Kısmi erişim" }
             return bytes > 0 ? "\(bytes.formattedBytes) (\(count) öğe)" : "\(count) öğe"
         case .permissionNeeded:
-            return "Finder izni gerekli"
+            return "Çöp Kutusu'na erişilemedi"
         }
     }
 
@@ -1434,13 +1437,7 @@ struct DiskMonitorDetailView: View {
 
                             if case .items = inspector.trashState {
                                 Button {
-                                    emptyingTrash = true
-                                    Task {
-                                        _ = await TrashService.empty()
-                                        emptyingTrash = false
-                                        inspector.refreshTrashStatus()
-                                        monitor.updateFull()
-                                    }
+                                    confirmEmptyTrash = true
                                 } label: {
                                     HStack(spacing: 5) {
                                         if emptyingTrash { ProgressView().controlSize(.mini) }
@@ -1454,7 +1451,44 @@ struct DiskMonitorDetailView: View {
                                     .background(Capsule().fill(Theme.neutralBtnFill).overlay(Capsule().strokeBorder(Theme.neutralBtnStroke, lineWidth: 1)))
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(emptyingTrash)
+                                .alert("Yerel disklerdeki Çöp Kutusu kalıcı olarak boşaltılsın mı?", isPresented: $confirmEmptyTrash) {
+                                    Button("Vazgeç", role: .cancel) {}
+                                    Button("Çöpü Boşalt", role: .destructive) {
+                                        emptyingTrash = true
+                                        trashEmptyNotice = nil
+                                        Task {
+                                            let outcome = await TrashService.empty()
+                                            emptyingTrash = false
+                                            trashEmptyNotice = outcome.userErrorMessage
+                                            inspector.refreshTrashStatus()
+                                            monitor.updateFull()
+                                        }
+                                    }
+                                }
                             }
+                        }
+
+                        if let err = trashEmptyNotice {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(Theme.warningAmber)
+                                Text(err)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(Theme.primaryText)
+                                Spacer()
+                                Button {
+                                    trashEmptyNotice = nil
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(Theme.subtleText)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 9).fill(Theme.warningAmber.opacity(0.14)))
                         }
 
                         if inspector.scanningDisk && inspector.diskCategories.isEmpty {
@@ -1654,10 +1688,10 @@ struct NetworkMonitorDetailView: View {
             return base.sorted {
                 let d0 = $0.downloadBps >= 128 ? $0.downloadBps : 0
                 let d1 = $1.downloadBps >= 128 ? $1.downloadBps : 0
-                if abs(d0 - d1) > 256 { return d0 > d1 }
+                if d0 != d1 { return d0 > d1 }
                 let u0 = $0.uploadBps >= 128 ? $0.uploadBps : 0
                 let u1 = $1.uploadBps >= 128 ? $1.uploadBps : 0
-                if abs(u0 - u1) > 256 { return u0 > u1 }
+                if u0 != u1 { return u0 > u1 }
                 if $0.totalCombinedBytes != $1.totalCombinedBytes {
                     return $0.totalCombinedBytes > $1.totalCombinedBytes
                 }
@@ -1667,7 +1701,7 @@ struct NetworkMonitorDetailView: View {
             return base.sorted {
                 let u0 = $0.uploadBps >= 128 ? $0.uploadBps : 0
                 let u1 = $1.uploadBps >= 128 ? $1.uploadBps : 0
-                if abs(u0 - u1) > 256 { return u0 > u1 }
+                if u0 != u1 { return u0 > u1 }
                 if $0.totalOutBytes != $1.totalOutBytes {
                     return $0.totalOutBytes > $1.totalOutBytes
                 }
@@ -1718,7 +1752,7 @@ struct NetworkMonitorDetailView: View {
                                             .monospacedDigit()
                                     }
 
-                                    if monitor.vpnTunnelActive || !conn.activeVPNInterfaces.isEmpty {
+                                    if monitor.vpnTunnelActive {
                                         Text("VPN Tüneli Aktif")
                                             .font(.system(size: 11, weight: .semibold))
                                             .foregroundStyle(Theme.subtleText)
@@ -1793,14 +1827,14 @@ struct NetworkMonitorDetailView: View {
                             )
                             MetricExplainCard(
                                 title: "Oturum Toplam İndirilen",
-                                value: Int64(monitor.totalNetIn).formattedBytes,
-                                detail: "Açılıştan bu yana alınan toplam veri",
+                                value: Int64(clamping: monitor.totalNetIn).formattedBytes,
+                                detail: "Bu oturumda alınan toplam veri",
                                 color: Theme.successGreen
                             )
                             MetricExplainCard(
                                 title: "Oturum Toplam Yüklenen",
-                                value: Int64(monitor.totalNetOut).formattedBytes,
-                                detail: "Açılıştan bu yana gönderilen toplam veri",
+                                value: Int64(clamping: monitor.totalNetOut).formattedBytes,
+                                detail: "Bu oturumda gönderilen toplam veri",
                                 color: Theme.skyBlue
                             )
                             MetricExplainCard(
@@ -1811,8 +1845,8 @@ struct NetworkMonitorDetailView: View {
                             )
                             MetricExplainCard(
                                 title: "VPN / Tünel Arayüzü",
-                                value: conn.activeVPNInterfaces.isEmpty ? "Yok (Doğrudan)" : conn.activeVPNInterfaces.joined(separator: ", "),
-                                detail: conn.activeVPNInterfaces.isEmpty ? "Şifreli tünel arayüzü algılanmadı" : "Aktif sanal ağ tüneli",
+                                value: monitor.activeVPNInterfaces.isEmpty ? "Yok (Doğrudan)" : monitor.activeVPNInterfaces.joined(separator: ", "),
+                                detail: monitor.activeVPNInterfaces.isEmpty ? "Şifreli tünel arayüzü algılanmadı" : "Aktif sanal ağ tüneli",
                                 color: Theme.subtleText
                             )
                         }
@@ -1987,8 +2021,10 @@ struct NetworkMonitorDetailView: View {
             }
             .padding(24)
         }
-        .task {
+        .task(id: monitor.networkRevision) {
             await inspector.refreshConnectionMetadata()
+        }
+        .task {
             await inspector.refreshNetworkApps(manual: false)
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(3.5))
