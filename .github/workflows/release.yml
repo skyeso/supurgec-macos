@@ -3,7 +3,12 @@ name: Build & Release macOS App
 on:
   push:
     branches: [main]
-    paths: [".github/workflows/release.yml"]
+    paths:
+      - ".github/workflows/release.yml"
+      - "build.sh"
+      - "package_release.sh"
+      - "Package.swift"
+      - "Sources/CRemoveFile/**"
     tags: ["v*"]
   workflow_dispatch:
 
@@ -35,6 +40,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: Supurgec-macOS
+          if-no-files-found: error
           path: |
             build/*.dmg
             build/*.zip

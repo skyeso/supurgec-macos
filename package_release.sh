@@ -21,13 +21,22 @@ touch "$STAGE/.metadata_never_index"
 ditto "build/Süpürgeç.app" "$STAGE/Süpürgeç.app"
 ln -s /Applications "$STAGE/Applications"
 
-hdiutil create -volname "Süpürgeç" -srcfolder "$STAGE" -ov -format UDZO "$DMG_OUT" >/dev/null
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  # Runner'da geçici disk bağlarken oluşan "Resource busy" hatasını önle.
+  IMAGE_DIR=$(mktemp -d build/dmg.XXXXXX)
+  trap 'rm -rf "$IMAGE_DIR"' EXIT
+  hdiutil makehybrid -hfs -hfs-volume-name "Süpürgeç" -o "$IMAGE_DIR/stage.dmg" "$STAGE"
+  hdiutil convert "$IMAGE_DIR/stage.dmg" -format UDZO -o "$DMG_OUT"
+  hdiutil verify "$DMG_OUT"
+else
+  hdiutil create -volname "Süpürgeç" -srcfolder "$STAGE" -ov -format UDZO "$DMG_OUT" >/dev/null
+fi
 rm -rf "$STAGE"
 
 # hdiutil geçici bağlama sırasında /Volumes/Süpürgeç/Süpürgeç.app kaydını LaunchServices'e ekler;
 # Spotlight'ta çift Süpürgeç görünmemesi için /Applications dışındaki tüm kopyaları kayıttan düşür!
 LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-if [ -x "$LSREG" ]; then
+if [[ "${GITHUB_ACTIONS:-}" != true && -x "$LSREG" ]]; then
   python3 - "$LSREG" <<'PY' || true
 import re, subprocess, sys, unicodedata
 lsreg = sys.argv[1]
