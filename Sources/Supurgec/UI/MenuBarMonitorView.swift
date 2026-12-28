@@ -2,19 +2,11 @@ import SwiftUI
 import AppKit
 
 struct MenuBarMonitorView: View {
-    enum Page {
-        case overview
-        case memory
-        case cpu
-        case network
-        case disk
-    }
-
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ObservedObject var monitor = SystemMonitor.shared
+    @ObservedObject var consumers: MenuBarConsumers
     var onOpenMainWindow: (NavModule?) -> Void
 
-    @ViewState private var page: Page = .overview
     @ViewState private var trashState: TrashState = .loading
     @ViewState private var confirmingTrashEmpty = false
     @ViewState private var freeingRAM = false
@@ -35,7 +27,7 @@ struct MenuBarMonitorView: View {
             }
 
             Group {
-                switch page {
+                switch consumers.page {
                 case .overview:
                     overviewContent
                 case .memory:
@@ -56,22 +48,16 @@ struct MenuBarMonitorView: View {
         .onAppear {
             refreshTrash()
         }
-        .task(id: page) {
-            if page == .cpu || page == .memory {
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(3.5))
-                    guard !Task.isCancelled else { break }
-                    monitor.refreshTopConsumers(manual: false)
-                }
-            } else if page == .network {
-                monitor.refreshTopNetworkConsumers(manual: false)
-                while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(3.5))
-                    guard !Task.isCancelled else { break }
-                    monitor.refreshTopNetworkConsumers(manual: false)
-                }
-            }
+        .onDisappear { consumers.stop() }
+    }
+
+    private var refreshButton: some View {
+        Button { consumers.refresh() } label: {
+            Label("Yenile", systemImage: "arrow.clockwise")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(Theme.subtleText)
         }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Ana Özet Ekranı
@@ -419,7 +405,7 @@ struct MenuBarMonitorView: View {
         .contentShape(Rectangle())
         .onHover { h in hoveredID = h ? "disk" : (hoveredID == "disk" ? nil : hoveredID) }
         .onTapGesture {
-            withAnimation(.easeOut(duration: 0.16)) { page = .disk }
+            withAnimation(.easeOut(duration: 0.16)) { consumers.select(.disk) }
         }
     }
 
@@ -480,8 +466,7 @@ struct MenuBarMonitorView: View {
         .contentShape(Rectangle())
         .onHover { h in hoveredID = h ? "mem" : (hoveredID == "mem" ? nil : hoveredID) }
         .onTapGesture {
-            monitor.refreshTopConsumers()
-            withAnimation(.easeOut(duration: 0.16)) { page = .memory }
+            withAnimation(.easeOut(duration: 0.16)) { consumers.select(.memory) }
         }
     }
 
@@ -515,8 +500,7 @@ struct MenuBarMonitorView: View {
         .contentShape(Rectangle())
         .onHover { h in hoveredID = h ? "cpu" : (hoveredID == "cpu" ? nil : hoveredID) }
         .onTapGesture {
-            monitor.refreshTopConsumers()
-            withAnimation(.easeOut(duration: 0.16)) { page = .cpu }
+            withAnimation(.easeOut(duration: 0.16)) { consumers.select(.cpu) }
         }
     }
 
@@ -569,8 +553,7 @@ struct MenuBarMonitorView: View {
         .contentShape(Rectangle())
         .onHover { h in hoveredID = h ? "net" : (hoveredID == "net" ? nil : hoveredID) }
         .onTapGesture {
-            monitor.refreshTopNetworkConsumers()
-            withAnimation(.easeOut(duration: 0.16)) { page = .network }
+            withAnimation(.easeOut(duration: 0.16)) { consumers.select(.network) }
         }
     }
 
@@ -633,20 +616,11 @@ struct MenuBarMonitorView: View {
                                 .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(Theme.faintText)
                             Spacer()
-                            if monitor.refreshingConsumers {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Button { monitor.refreshTopConsumers(manual: true) } label: {
-                                    Label("Yenile", systemImage: "arrow.clockwise")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(Theme.subtleText)
-                                }
-                                .buttonStyle(.plain)
-                            }
+                            refreshButton
                         }
 
-                        ForEach(monitor.topMemConsumers) { p in
-                            consumerRow(p, rightText: p.memoryBytes.formattedMemory, highlight: false)
+                        ForEach(consumers.memory ?? []) { p in
+                            consumerRow(p)
                         }
 
                         Button {
@@ -712,26 +686,19 @@ struct MenuBarMonitorView: View {
                                 .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(Theme.faintText)
                             Spacer()
-                            if monitor.refreshingConsumers {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Button { monitor.refreshTopConsumers(manual: true) } label: {
-                                    Label("Yenile", systemImage: "arrow.clockwise")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(Theme.subtleText)
-                                }
-                                .buttonStyle(.plain)
-                            }
+                            refreshButton
                         }
 
-                        if monitor.topCPUConsumers.isEmpty {
+                        if consumers.cpu == nil {
+                            ProgressView().controlSize(.mini)
+                        } else if consumers.cpu?.isEmpty == true {
                             Text("Şu an işlemciyi yoran bir uygulama yok.")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(Theme.subtleText)
                                 .padding(.vertical, 6)
                         } else {
-                            ForEach(monitor.topCPUConsumers) { p in
-                                consumerRow(p, rightText: String(format: "%%%.1f", p.cpu), highlight: p.cpu > 35)
+                            ForEach(consumers.cpu ?? []) { p in
+                                consumerRow(p)
                             }
                         }
 
@@ -756,9 +723,9 @@ struct MenuBarMonitorView: View {
         }
     }
 
-    private func consumerRow(_ p: TopConsumer, rightText: String, highlight: Bool) -> some View {
+    private func consumerRow(_ p: TopConsumer) -> some View {
         HStack(spacing: 8) {
-            if let icon = p.icon {
+            if let icon = consumers.icon(for: p.bundlePath) {
                 Image(nsImage: icon)
                     .resizable()
                     .frame(width: 20, height: 20)
@@ -780,9 +747,9 @@ struct MenuBarMonitorView: View {
                 }
             }
             Spacer()
-            Text(rightText)
+            Text(p.value)
                 .font(.system(size: 12, weight: .bold, design: .rounded))
-                .foregroundStyle(highlight ? Theme.warningAmber : Theme.primaryText)
+                .foregroundStyle(p.highlight ? Theme.warningAmber : Theme.primaryText)
                 .monospacedDigit()
         }
         .padding(.vertical, 3)
@@ -849,27 +816,18 @@ struct MenuBarMonitorView: View {
                                 .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(Theme.faintText)
                             Spacer()
-                            if monitor.refreshingNetworkConsumers {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Button { monitor.refreshTopNetworkConsumers(manual: true) } label: {
-                                    Label("Yenile", systemImage: "arrow.clockwise")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(Theme.subtleText)
-                                }
-                                .buttonStyle(.plain)
-                            }
+                            refreshButton
                         }
 
-                        if monitor.topNetworkConsumers.isEmpty {
-                            Text(monitor.refreshingNetworkConsumers ? "Canlı uygulama trafiği ölçülüyor…" : "Şu an aktif ağ trafiği yapan uygulama yok.")
+                        if let rows = consumers.network, !rows.isEmpty {
+                            ForEach(rows) { app in
+                                networkConsumerRow(app)
+                            }
+                        } else {
+                            Text(consumers.network == nil ? "Canlı uygulama trafiği ölçülüyor…" : "Şu an aktif ağ trafiği yapan uygulama yok.")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(Theme.subtleText)
                                 .padding(.vertical, 6)
-                        } else {
-                            ForEach(monitor.topNetworkConsumers) { app in
-                                networkConsumerRow(app)
-                            }
                         }
 
                         Button {
@@ -955,9 +913,9 @@ struct MenuBarMonitorView: View {
     }
 
     private func networkConsumerRow(_ app: AppNetworkUsage) -> some View {
-        let isActive = app.activeSpeedBps >= 32
+        let isActive = app.activeSpeedBps > 0
         return HStack(spacing: 8) {
-            if let icon = monitor.cachedIcon(for: app.bundlePath) {
+            if let icon = consumers.icon(for: app.bundlePath) {
                 Image(nsImage: icon)
                     .resizable()
                     .frame(width: 20, height: 20)
@@ -980,10 +938,12 @@ struct MenuBarMonitorView: View {
                             .frame(width: 5.5, height: 5.5)
                     }
                 }
-                Text("Toplam: ↓\(Int64(app.totalInBytes).formattedBytes) · ↑\(Int64(app.totalOutBytes).formattedBytes)")
+                let prefix = app.pidCount > 1 ? "\(app.pidCount) süreç ·" : "Toplam:"
+                Text("\(prefix) ↓\(Int64(clamping: app.totalInBytes).formattedBytes) · ↑\(Int64(clamping: app.totalOutBytes).formattedBytes)")
                     .font(.system(size: 9.5))
                     .foregroundStyle(Theme.faintText)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
 
             Spacer(minLength: 4)
@@ -1108,7 +1068,7 @@ struct MenuBarMonitorView: View {
     ) -> some View {
         HStack(spacing: 8) {
             Button {
-                withAnimation(.easeOut(duration: 0.16)) { page = .overview }
+                withAnimation(.easeOut(duration: 0.16)) { consumers.select(.overview) }
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.left")
@@ -1189,7 +1149,7 @@ struct MenuBarMonitorView: View {
             _ = await Shell.freeRAMPasswordlessOrSetup()
             freeingRAM = false
             monitor.updateFull()
-            if page == .memory { monitor.refreshTopConsumers() }
+            if consumers.page == .memory { consumers.refresh() }
         }
     }
 }

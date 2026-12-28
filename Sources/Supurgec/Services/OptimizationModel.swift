@@ -111,39 +111,46 @@ actor ProcessSampler {
         let fullPath: String
     }
 
-    private var prevSnapshotsByCaller: [String: (byIdentity: [String: Double], at: Date)] = [:]
+    private var previous: (byIdentity: [String: Double], at: Date)?
     private var smoothedAppCPU: [String: Double] = [:]
 
     func sampleGrouped(
         runningApps: [OptimizationModel.RunningAppMeta],
         forceFreshWindow: Bool,
-        caller: String = "opt"
+        memoryOnly: Bool = false
     ) async -> [ProcessItem] {
         let now1 = Date()
-        let snap1 = Self.readProcessTable()
+        let snap1 = await Self.readProcessTable(memoryOnly: memoryOnly)
+        guard !Task.isCancelled, !snap1.isEmpty else { return [] }
 
         let baseMap: [String: Double]
         let elapsed: Double
         let endSnap: [RawProc]
 
-        if !forceFreshWindow,
-           let prev = prevSnapshotsByCaller[caller],
+        if memoryOnly {
+            // RAM anlık bir değer. İkinci bir ps çağrısı veya CPU aralığı gerekmez.
+            baseMap = [:]
+            elapsed = 1
+            endSnap = snap1
+        } else if !forceFreshWindow,
+           let prev = previous,
            now1.timeIntervalSince(prev.at) >= 0.8,
            now1.timeIntervalSince(prev.at) <= 10.0 {
             baseMap = prev.byIdentity
             elapsed = now1.timeIntervalSince(prev.at)
             endSnap = snap1
-            prevSnapshotsByCaller[caller] = (Dictionary(snap1.map { ($0.key, $0.cpuSeconds) }, uniquingKeysWith: { _, last in last }), now1)
+            previous = (Dictionary(snap1.map { ($0.key, $0.cpuSeconds) }, uniquingKeysWith: { _, last in last }), now1)
         } else {
             // İlk ölçüm veya elle "Yenile": gerçek 550ms zaman farkı üzerinden net CPU tüketimi ölç!
             let dict1 = Dictionary(snap1.map { ($0.key, $0.cpuSeconds) }, uniquingKeysWith: { _, last in last })
-            try? await Task.sleep(for: .milliseconds(550))
+            do { try await Task.sleep(for: .milliseconds(550)) } catch { return [] }
             let now2 = Date()
-            let snap2 = Self.readProcessTable()
+            let snap2 = await Self.readProcessTable()
+            guard !Task.isCancelled, !snap2.isEmpty else { return [] }
             baseMap = dict1
             elapsed = max(0.25, now2.timeIntervalSince(now1))
             endSnap = snap2
-            prevSnapshotsByCaller[caller] = (Dictionary(snap2.map { ($0.key, $0.cpuSeconds) }, uniquingKeysWith: { _, last in last }), now2)
+            previous = (Dictionary(snap2.map { ($0.key, $0.cpuSeconds) }, uniquingKeysWith: { _, last in last }), now2)
         }
 
         let coreCount = Double(max(1, ProcessInfo.processInfo.activeProcessorCount))
@@ -179,6 +186,7 @@ actor ProcessSampler {
         var buckets: [String: Bucket] = [:]
 
         for proc in endSnap where proc.pid != myPID {
+            guard !Task.isCancelled else { return [] }
             let baseName = (proc.fullPath as NSString).lastPathComponent
             if baseName == "ps" { continue }
 
@@ -259,12 +267,12 @@ actor ProcessSampler {
             // Tüm çekirdeklerin toplam kapasitesine (%0 - %100) oranla gerçek CPU yüzdesi!
             let rawMacPercent = min(100.0, (b.deltaCPUSec / (elapsed * coreCount)) * 100.0)
             let finalCPU: Double
-            if let prev = smoothedAppCPU[groupKey] {
+            if !memoryOnly, !forceFreshWindow, let prev = smoothedAppCPU[groupKey] {
                 finalCPU = rawMacPercent * 0.45 + prev * 0.55
             } else {
                 finalCPU = rawMacPercent
             }
-            nextSmoothed[groupKey] = finalCPU
+            if !memoryOnly { nextSmoothed[groupKey] = finalCPU }
 
             let memMB = Double(b.memBytes) / (1024.0 * 1024.0)
             // Kararlı bellek eşiği: boşta bekleyen uygulamaların %0.05 CPU sınırında listeye girip çıkarak
@@ -302,19 +310,22 @@ actor ProcessSampler {
         return result
     }
 
-    private static func readProcessTable() -> [RawProc] {
-        let out = Shell.run("/bin/ps", ["-axo", "pid=,ppid=,rss=,time=,comm="]).output
+    private static func readProcessTable(memoryOnly: Bool = false) async -> [RawProc] {
+        let result = await Shell.runCancellable("/bin/ps", ["-axo", "pid=,ppid=,rss=,time=,comm="])
+        guard result.status == 0, !Task.isCancelled else { return [] }
+        let out = result.output
         var list: [RawProc] = []
         list.reserveCapacity(256)
 
         for line in out.split(separator: "\n") {
+            guard !Task.isCancelled else { return [] }
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             let parts = trimmed.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: true)
             guard parts.count == 5,
                   let pid = Int32(parts[0]), pid > 0,
                   let ppid = Int32(parts[1]) else { continue }
             let rss = Double(parts[2]) ?? 0
-            let cpuSec = parseCPUTime(parts[3])
+            let cpuSec = memoryOnly ? 0 : parseCPUTime(parts[3])
             let identity = ProcessIdentity.capture(pid)
             list.append(RawProc(pid: pid, ppid: ppid, identity: identity, rssKB: rss, cpuSeconds: cpuSec,
                                 fullPath: identity?.path ?? String(parts[4])))
@@ -463,8 +474,7 @@ final class OptimizationModel: ObservableObject {
         let runningMap = Self.buildRunningAppsMap()
         let items = await ProcessSampler.shared.sampleGrouped(
             runningApps: runningMap,
-            forceFreshWindow: manual,
-            caller: "optimization"
+            forceFreshWindow: manual
         )
         self.processes = items.map { item in
             var copy = item
@@ -656,7 +666,6 @@ final class OptimizationModel: ObservableObject {
                 self.processes.removeAll { $0.id == p.id }
             }
             self.refreshProcesses(manual: true)
-            SystemMonitor.shared.refreshTopConsumers(manual: true)
             SystemMonitor.shared.updateFull()
         }
     }
@@ -674,12 +683,11 @@ final class OptimizationModel: ObservableObject {
                 }
             }
             self.refreshProcesses(manual: true)
-            SystemMonitor.shared.refreshTopConsumers(manual: true)
             SystemMonitor.shared.updateFull()
         }
     }
 
-    static func buildRunningAppsMap() -> [RunningAppMeta] {
+    nonisolated static func buildRunningAppsMap() -> [RunningAppMeta] {
         var seen = Set<pid_t>()
         return NSWorkspace.shared.runningApplications.compactMap { app in
             let pid = app.processIdentifier

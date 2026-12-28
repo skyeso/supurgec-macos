@@ -19,7 +19,7 @@ CleanMyMac tarzı koyu arayüze sahip, arka planda sıfıra yakın kaynak tüket
 ## Başka Bir Mac'e İndirip Kurma
 
 ### Yöntem 1: Homebrew ile Tek Satırda Kurulum (En Kolay — Önerilen)
-Homebrew kurulu herhangi bir Mac'te Terminal'e şu komutu yapıştırmanız yeterlidir (`.dmg` indirilir, **Uygulamalar** klasörüne kurulur ve Gatekeeper engeli otomatik kaldırılır):
+Homebrew kurulu herhangi bir Mac'te Terminal'e şu komutu yapıştırmanız yeterlidir (`.zip` indirilir, **Uygulamalar** klasörüne kurulur ve Gatekeeper engeli otomatik kaldırılır):
 
 ```bash
 brew tap skyeso/tap && brew trust skyeso/tap && brew install --cask skyeso/tap/supurgec
@@ -28,7 +28,7 @@ brew tap skyeso/tap && brew trust skyeso/tap && brew install --cask skyeso/tap/s
 Güncellemek için `brew upgrade --cask supurgec`, kaldırmak için `brew uninstall --cask supurgec` komutunu kullanabilirsiniz.
 
 ### Yöntem 2: Hazır DMG Paketi ile Elle Kurulum (Derleme Gerekmez)
-1. Bu deponun **Releases** sayfasından en güncel `Supurgec-v0.6.1-alpha-macOS.dmg` (veya `.zip`) dosyasını indirin.
+1. Bu deponun **Releases** sayfasından en güncel `Supurgec-v0.6.4-alpha-macOS.dmg` (veya `.zip`) dosyasını indirin.
 2. `.dmg` dosyasını açıp **Süpürgeç** simgesini **Applications (Uygulamalar)** klasörüne sürükleyin.
 3. Apple Developer sertifikası olmadan yerel imzalandığı için ilk açılışta macOS Gatekeeper uyarısı çıkarsa Terminal'de bir kez şu komutu çalıştırın:
 

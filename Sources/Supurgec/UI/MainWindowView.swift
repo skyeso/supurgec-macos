@@ -181,7 +181,7 @@ struct MainWindowView: View {
             .padding(.horizontal, 12)
             .padding(.top, 8)
 
-            Text("Alpha Sürüm 0.6.3")
+            Text("Alpha Sürüm 0.6.4")
                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(Theme.subtleText)
                 .frame(maxWidth: .infinity)

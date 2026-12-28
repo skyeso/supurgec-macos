@@ -65,16 +65,6 @@ struct MonitorCadence {
     }
 }
 
-struct TopConsumer: Identifiable {
-    let pid: Int32
-    let name: String
-    let subtitle: String
-    let cpu: Double
-    let memoryBytes: Int64
-    var icon: NSImage?
-    let id: String
-}
-
 struct SpeedTestResult {
     let downloadMbps: Double
     let uploadMbps: Double
@@ -181,16 +171,6 @@ final class SystemMonitor: ObservableObject {
     @Published var selfDiskWriteBytes: UInt64 = 0
     @Published var selfDiskSpeedBps: Double = 0
 
-    // Kararlı en çok kaynak kullanan uygulamalar
-    @Published var topCPUConsumers: [TopConsumer] = []
-    @Published var topMemConsumers: [TopConsumer] = []
-    @Published var refreshingConsumers: Bool = false
-
-    // Üst menü çubuğu Ağ sekmesi için canlı uygulama trafiği
-    @Published var topNetworkConsumers: [AppNetworkUsage] = []
-    @Published var refreshingNetworkConsumers: Bool = false
-    private var netIconCache: [String: NSImage] = [:]
-
     // Hız testi
     @Published var speedTesting = false
     @Published var speedTestStatus = ""
@@ -293,8 +273,6 @@ final class SystemMonitor: ObservableObject {
     private static let thermalSampleQueue = DispatchQueue(label: "com.eso.supurgec.thermal-sample", qos: .utility)
     private var activeConsumers = 0
     private var isSamplingThermal = false
-    private var isSamplingConsumers = false
-    private var isSamplingNetworkConsumers = false
     private var lastThermalSample = -Double.infinity
 
     private enum PendingFanAction {
@@ -686,95 +664,6 @@ final class SystemMonitor: ObservableObject {
         case .restore: return "Otomatik fan kontrolüne dönüş doğrulanamadı. Yardımcı yeniden deniyor."
         case .thermal: return "Termal koruma etkin. Manuel fan komutu reddedildi."
         }
-    }
-
-    // MARK: - Gerçek Delta CPU Süreç Listesi (Zıplama Yapmaz, Toplam Yük İle Birebir Örtüşür!)
-
-    func refreshTopConsumers(manual: Bool = false) {
-        guard !isSamplingConsumers else { return }
-        isSamplingConsumers = true
-        if manual || topCPUConsumers.isEmpty {
-            refreshingConsumers = true
-        }
-        let runningMap = OptimizationModel.buildRunningAppsMap()
-
-        Task {
-            let grouped = await ProcessSampler.shared.sampleGrouped(
-                runningApps: runningMap,
-                forceFreshWindow: manual,
-                caller: "menubar"
-            )
-
-            // Kullanıcı uygulamalarını ve yalnızca kayda değer yük tüketen sistem servislerini göster
-            let visible = grouped.filter { !$0.isSystemDaemon || $0.cpu >= 1.5 || $0.memoryMB >= 300 }
-
-            let mapped: [TopConsumer] = visible.map { g in
-                TopConsumer(
-                    pid: g.pid,
-                    name: g.name,
-                    subtitle: g.helperCount > 1 ? "\(g.helperCount) süreç toplamı" : "",
-                    cpu: g.cpu,
-                    memoryBytes: g.memoryBytes,
-                    icon: self.cachedIcon(for: g.bundlePath),
-                    id: g.id
-                )
-            }
-
-            self.topCPUConsumers = Array(
-                mapped.sorted {
-                    if $0.cpu != $1.cpu { return $0.cpu > $1.cpu }
-                    return $0.memoryBytes > $1.memoryBytes
-                }.prefix(6)
-            )
-
-            self.topMemConsumers = Array(
-                mapped.sorted {
-                    if $0.memoryBytes != $1.memoryBytes { return $0.memoryBytes > $1.memoryBytes }
-                    return $0.cpu > $1.cpu
-                }.prefix(6)
-            )
-            self.refreshingConsumers = false
-            self.isSamplingConsumers = false
-        }
-    }
-
-    // MARK: - Üst Menü Çubuğu Ağ Sekmesi İçin Canlı Uygulama Trafiği (Yalnızca Ağ Sekmesi Açıkken Çalışır)
-
-    func refreshTopNetworkConsumers(manual: Bool = false) {
-        guard !isSamplingNetworkConsumers else { return }
-        isSamplingNetworkConsumers = true
-        if manual || topNetworkConsumers.isEmpty {
-            refreshingNetworkConsumers = true
-        }
-        let runningMap = OptimizationModel.buildRunningAppsMap()
-
-        Task {
-            let apps = await NetworkProcessSampler.shared.sampleApps(
-                runningApps: runningMap,
-                forceFreshWindow: manual,
-                caller: "menubar"
-            )
-            let sorted = apps.sorted {
-                let s0 = $0.activeSpeedBps >= 128 ? $0.activeSpeedBps : 0
-                let s1 = $1.activeSpeedBps >= 128 ? $1.activeSpeedBps : 0
-                if s0 != s1 {
-                    return s0 > s1
-                }
-                return $0.totalCombinedBytes > $1.totalCombinedBytes
-            }
-            self.topNetworkConsumers = Array(sorted.prefix(6))
-            self.refreshingNetworkConsumers = false
-            self.isSamplingNetworkConsumers = false
-        }
-    }
-
-    func cachedIcon(for bundlePath: String?) -> NSImage? {
-        guard let bp = bundlePath, !bp.isEmpty else { return nil }
-        if let img = netIconCache[bp] { return img }
-        guard FileManager.default.fileExists(atPath: bp) else { return nil }
-        let img = NSWorkspace.shared.icon(forFile: bp)
-        netIconCache[bp] = img
-        return img
     }
 
     // MARK: - Dahili Hız ve Bufferbloat Testi

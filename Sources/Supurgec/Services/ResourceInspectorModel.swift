@@ -69,7 +69,7 @@ struct LargeDiskEntry: Identifiable, Sendable {
 
 // MARK: - Uygulama Bazlı Canlı Ağ Trafiği Modelleri
 
-struct AppNetworkUsage: Identifiable, Sendable {
+struct AppNetworkUsage: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
     let subtitle: String
@@ -393,182 +393,137 @@ actor FullProcessSampler {
 actor NetworkProcessSampler {
     static let shared = NetworkProcessSampler()
 
-    private struct RawNetRow {
-        let pid: Int32
-        let identity: ProcessIdentity?
-        var key: String { identity?.key ?? "unknown:\(pid)" }
-        let procName: String
+    struct Row: Sendable {
+        let owner: NetworkProcessResolver.Owner
         let bytesIn: UInt64
         let bytesOut: UInt64
     }
 
-    private var prevSnapsByCaller: [String: (byIdentity: [String: (inB: UInt64, outB: UInt64)], at: Date)] = [:]
+    private var resolver: NetworkProcessResolver
+    private var previous: (rows: [pid_t: Row], at: Date)?
     private var smoothedRatesByKey: [String: (down: Double, up: Double)] = [:]
 
     func sampleApps(
-        runningApps: [OptimizationModel.RunningAppMeta],
+        runningApps: [OptimizationModel.RunningAppMeta]? = nil,
         forceFreshWindow: Bool,
-        caller: String = "inspector"
+        smoothRates: Bool = true
     ) async -> [AppNetworkUsage] {
         let t1 = Date()
-        let rows1 = Self.runNettopOnce()
-        if rows1.isEmpty { return [] }
+        let rows1 = await runNettopOnce(runningApps: runningApps)
+        guard !Task.isCancelled, !rows1.isEmpty else { return [] }
 
-        let baseMap: [String: (inB: UInt64, outB: UInt64)]
-        let elapsed: Double
-        let endRows: [RawNetRow]
-
-        if !forceFreshWindow,
-           let prev = prevSnapsByCaller[caller],
-           t1.timeIntervalSince(prev.at) >= 0.8,
-           t1.timeIntervalSince(prev.at) <= 10.0 {
-            baseMap = prev.byIdentity
-            elapsed = t1.timeIntervalSince(prev.at)
-            endRows = rows1
-            prevSnapsByCaller[caller] = (Dictionary(rows1.map { ($0.key, ($0.bytesIn, $0.bytesOut)) }, uniquingKeysWith: { _, last in last }), t1)
+        let start: (rows: [pid_t: Row], at: Date)
+        let end: (rows: [pid_t: Row], at: Date)
+        if !forceFreshWindow, let previous, (0.8...10).contains(t1.timeIntervalSince(previous.at)) {
+            start = previous
+            end = (rows1, t1)
         } else {
-            let map1 = Dictionary(rows1.map { ($0.key, ($0.bytesIn, $0.bytesOut)) }, uniquingKeysWith: { _, last in last })
-            try? await Task.sleep(for: .milliseconds(550))
+            start = (rows1, t1)
+            do { try await Task.sleep(for: .milliseconds(550)) } catch { return [] }
             let t2 = Date()
-            let rows2 = Self.runNettopOnce()
-            baseMap = map1
-            elapsed = max(0.25, t2.timeIntervalSince(t1))
-            endRows = rows2.isEmpty ? rows1 : rows2
-            prevSnapsByCaller[caller] = (Dictionary(endRows.map { ($0.key, ($0.bytesIn, $0.bytesOut)) }, uniquingKeysWith: { _, last in last }), t2)
+            let rows2 = await runNettopOnce(runningApps: runningApps)
+            guard !Task.isCancelled, !rows2.isEmpty else { return [] }
+            end = (rows2, t2)
         }
+        previous = end
+        return grouped(start: start.rows, end: end.rows, elapsed: max(0.25, end.at.timeIntervalSince(start.at)),
+                       smoothRates: smoothRates)
+    }
 
+    func grouped(start: [pid_t: Row], end: [pid_t: Row], elapsed: Double, smoothRates: Bool) -> [AppNetworkUsage] {
         struct Bucket {
-            var key: String
-            var name: String
-            var bundlePath: String?
-            var pids: Int
-            var dIn: UInt64
-            var dOut: UInt64
-            var totIn: UInt64
-            var totOut: UInt64
-            var isSys: Bool
+            let owner: NetworkProcessResolver.Owner
+            var pids = 0
+            var dIn: UInt64 = 0
+            var dOut: UInt64 = 0
+            var totIn: UInt64 = 0
+            var totOut: UInt64 = 0
         }
 
         var buckets: [String: Bucket] = [:]
+        for (pid, row) in end {
+            guard !Task.isCancelled else { return [] }
+            guard row.bytesIn > 0 || row.bytesOut > 0 else { continue }
 
-        for row in endRows {
-            let dIn: UInt64
-            let dOut: UInt64
-            if let old = baseMap[row.key] {
-                dIn = row.bytesIn >= old.inB ? (row.bytesIn - old.inB) : 0
-                dOut = row.bytesOut >= old.outB ? (row.bytesOut - old.outB) : 0
-            } else {
-                dIn = 0
-                dOut = 0
+            let key = row.owner.groupKey
+            var bucket = buckets[key] ?? Bucket(owner: row.owner)
+            bucket.pids += 1
+            bucket.totIn += row.bytesIn
+            bucket.totOut += row.bytesOut
+            // Ortak zaman aralığında önce PID başına farkı al. Yeni veya yeniden
+            // kullanılan PID'nin geçmiş baytları anlık hıza katılmaz.
+            if let old = start[pid], old.owner.processKey == row.owner.processKey {
+                if row.bytesIn >= old.bytesIn { bucket.dIn += row.bytesIn - old.bytesIn }
+                if row.bytesOut >= old.bytesOut { bucket.dOut += row.bytesOut - old.bytesOut }
             }
-
-            if row.bytesIn == 0 && row.bytesOut == 0 && dIn == 0 && dOut == 0 {
-                continue
-            }
-
-            let fullPath = row.identity?.path ?? ""
-            var key = row.key
-            var title = row.procName
-            var bundlePath: String? = nil
-            var isSys = fullPath.hasPrefix("/System/")
-                || fullPath.hasPrefix("/usr/libexec/")
-                || fullPath.hasPrefix("/usr/sbin/")
-
-            if let bp = row.identity?.applicationPath {
-                key = "app:" + bp
-                title = runningApps.first(where: { $0.bundlePath == bp })?.name
-                    ?? ((bp as NSString).lastPathComponent as NSString).deletingPathExtension
-                bundlePath = bp
-                isSys = bp.hasPrefix("/System/Library/")
-            } else if row.procName == "mDNSResponder" {
-                title = "mDNSResponder (macOS DNS Çözümleyici)"
-                isSys = true
-            } else if row.procName == "apsd" {
-                title = "Apple Bildirim Servisi (apsd)"
-                isSys = true
-            } else if row.procName == "nsurlsessiond" {
-                title = "macOS Arka Plan İndirme Servisi"
-                isSys = true
-            } else if row.procName == "cloudd" {
-                title = "iCloud Eşitleme Servisi"
-                isSys = true
-            }
-
-            if var b = buckets[key] {
-                b.pids += 1
-                b.dIn += dIn
-                b.dOut += dOut
-                b.totIn += row.bytesIn
-                b.totOut += row.bytesOut
-                if b.bundlePath == nil { b.bundlePath = bundlePath }
-                buckets[key] = b
-            } else {
-                buckets[key] = Bucket(
-                    key: key,
-                    name: title,
-                    bundlePath: bundlePath,
-                    pids: 1,
-                    dIn: dIn,
-                    dOut: dOut,
-                    totIn: row.bytesIn,
-                    totOut: row.bytesOut,
-                    isSys: isSys
-                )
-            }
+            buckets[key] = bucket
         }
 
         var nextSmoothed: [String: (down: Double, up: Double)] = [:]
         let list: [AppNetworkUsage] = buckets.values.map { b in
             let rawDown = Double(b.dIn) / elapsed
             let rawUp = Double(b.dOut) / elapsed
-            let smoothDown: Double
-            let smoothUp: Double
-            if let prev = smoothedRatesByKey[b.key] {
-                smoothDown = rawDown == 0 && prev.down < 96 ? 0 : (rawDown * 0.60 + prev.down * 0.40)
-                smoothUp = rawUp == 0 && prev.up < 96 ? 0 : (rawUp * 0.60 + prev.up * 0.40)
+            let down: Double
+            let up: Double
+            if smoothRates {
+                // Ana pencerede düşük hızlı arka plan trafiğinin titremesini önle.
+                let prev = smoothedRatesByKey[b.owner.groupKey]
+                let smoothDown = prev.map { rawDown * 0.60 + $0.down * 0.40 } ?? rawDown
+                let smoothUp = prev.map { rawUp * 0.60 + $0.up * 0.40 } ?? rawUp
+                down = smoothDown >= 48 ? smoothDown : 0
+                up = smoothUp >= 48 ? smoothUp : 0
+                nextSmoothed[b.owner.groupKey] = (down, up)
             } else {
-                smoothDown = rawDown
-                smoothUp = rawUp
+                // Menü çubuğu sadece son iki sayacın farkını gösterir.
+                down = rawDown
+                up = rawUp
             }
-            // 48 B/sn altındaki arka plan keep-alive gürültüsünü 0 kabul et ki satırlar titremesin
-            let cleanDown = smoothDown >= 48 ? smoothDown : 0
-            let cleanUp = smoothUp >= 48 ? smoothUp : 0
-            nextSmoothed[b.key] = (cleanDown, cleanUp)
 
-            let sub = b.pids > 1 ? "\(b.pids) ağ bağlantısı süreci" : (b.isSys ? "macOS ağ servisi" : "Uygulama bağlantısı")
+            let sub = b.pids > 1 ? "\(b.pids) ağ bağlantısı süreci" : (b.owner.isSystem ? "macOS ağ servisi" : "Uygulama bağlantısı")
             return AppNetworkUsage(
-                id: b.key,
-                name: b.name,
+                id: b.owner.groupKey,
+                name: b.owner.name,
                 subtitle: sub,
-                bundlePath: b.bundlePath,
+                bundlePath: b.owner.bundlePath,
                 pidCount: b.pids,
-                downloadBps: cleanDown,
-                uploadBps: cleanUp,
+                downloadBps: down,
+                uploadBps: up,
                 totalInBytes: b.totIn,
                 totalOutBytes: b.totOut,
-                isSystemService: b.isSys
+                isSystemService: b.owner.isSystem
             )
         }
         smoothedRatesByKey = nextSmoothed
         return list
     }
 
-    private static func runNettopOnce() -> [RawNetRow] {
-        let res = Shell.run("/usr/bin/nettop", ["-P", "-L", "1", "-J", "bytes_in,bytes_out", "-x"])
-        guard res.status == 0 else { return [] }
-        var rows: [RawNetRow] = []
-        for line in res.output.split(separator: "\n") {
-            if line.hasPrefix(",") || line.hasPrefix("time") { continue }
+    private let readCounters: @Sendable () async -> String
+
+    init(resolver: NetworkProcessResolver = .init(), readCounters: @escaping @Sendable () async -> String = {
+        // Ad çözümlemesi tek bir örneği bile saniyelerce geciktirebilir.
+        let res = await Shell.runCancellable("/usr/bin/nettop", ["-n", "-P", "-L", "1", "-J", "bytes_in,bytes_out", "-x"])
+        return res.status == 0 ? res.output : ""
+    }) {
+        self.resolver = resolver
+        self.readCounters = readCounters
+    }
+
+    private func runNettopOnce(runningApps: [OptimizationModel.RunningAppMeta]?) async -> [pid_t: Row] {
+        let output = await readCounters()
+        // Önbellekte olmayan PID varsa uygulama listesini örnek başına bir kez oku.
+        lazy var apps = runningApps ?? OptimizationModel.buildRunningAppsMap()
+        var rows: [pid_t: Row] = [:]
+        for line in output.split(separator: "\n") {
+            guard !Task.isCancelled else { return [:] }
             let cols = line.split(separator: ",", omittingEmptySubsequences: false)
-            guard cols.count >= 3 else { continue }
-            let nameAndPID = cols[0]
-            guard let dotIdx = nameAndPID.lastIndex(of: "."),
-                  let pid = Int32(nameAndPID[nameAndPID.index(after: dotIdx)...]), pid > 0 else { continue }
-            let procName = String(nameAndPID[..<dotIdx])
-            let bIn = UInt64(cols[1]) ?? 0
-            let bOut = UInt64(cols[2]) ?? 0
-            rows.append(RawNetRow(pid: pid, identity: ProcessIdentity.capture(pid), procName: procName, bytesIn: bIn, bytesOut: bOut))
+            guard cols.count >= 3, let dot = cols[0].lastIndex(of: "."),
+                  let pid = pid_t(cols[0][cols[0].index(after: dot)...]), pid > 0,
+                  let bytesIn = UInt64(cols[1]), let bytesOut = UInt64(cols[2]) else { continue }
+            let name = String(cols[0][..<dot])
+            let owner = resolver.resolve(pid, name: name, apps: apps)
+            rows[pid] = Row(owner: owner, bytesIn: bytesIn, bytesOut: bytesOut)
         }
+        resolver.retainOnly(Set(rows.keys))
         return rows
     }
 }
@@ -862,12 +817,7 @@ final class ResourceInspectorModel: ObservableObject {
         if manual || networkApps.isEmpty {
             refreshingNetwork = true
         }
-        let runningMap = OptimizationModel.buildRunningAppsMap()
-        let apps = await NetworkProcessSampler.shared.sampleApps(
-            runningApps: runningMap,
-            forceFreshWindow: manual,
-            caller: "inspector"
-        )
+        let apps = await NetworkProcessSampler.shared.sampleApps(forceFreshWindow: manual)
         networkApps = apps
         if refreshingNetwork {
             refreshingNetwork = false

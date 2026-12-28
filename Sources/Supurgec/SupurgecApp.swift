@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     private var statusItem: NSStatusItem?
     private let menuBarImages = MenuBarImageCache()
     private let popover = NSPopover()
+    private let consumers = MenuBarConsumers()
     private var mainWindow: NSWindow?
     private var cancellables = Set<AnyCancellable>()
     private var isPrimaryInstance = false
@@ -292,7 +293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         } else {
             SystemMonitor.shared.beginInteractiveSession()
             let hc = NSHostingController(
-                rootView: MenuBarMonitorView { [weak self] targetModule in
+                rootView: MenuBarMonitorView(consumers: consumers) { [weak self] targetModule in
                     self?.popover.performClose(nil)
                     self?.showMainWindow(navigatingTo: targetModule)
                 }
@@ -305,7 +306,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         }
     }
 
+    func popoverWillClose(_ notification: Notification) {
+        consumers.stop()
+    }
+
     func popoverDidClose(_ notification: Notification) {
+        consumers.select(.overview)
         popover.contentViewController = nil
         SystemMonitor.shared.endInteractiveSession()
     }

@@ -17,7 +17,22 @@ enum Shell {
 
     @discardableResult
     static func run(_ launchPath: String, _ args: [String]) -> (status: Int32, output: String) {
-        let p = Process()
+        run(Process(), launchPath, args)
+    }
+
+    /// Liste taraması iptal edildiğinde çalışan ps/nettop komutunu da sonlandır.
+    static func runCancellable(_ launchPath: String, _ args: [String]) async -> (status: Int32, output: String) {
+        let process = Process()
+        return await withTaskCancellationHandler {
+            guard !Task.isCancelled else { return (-1, "") }
+            return run(process, launchPath, args, cancellable: true)
+        } onCancel: {
+            if process.isRunning { process.terminate() }
+        }
+    }
+
+    private static func run(_ p: Process, _ launchPath: String, _ args: [String],
+                            cancellable: Bool = false) -> (status: Int32, output: String) {
         p.executableURL = URL(fileURLWithPath: launchPath)
         p.arguments = args
         var env = ProcessInfo.processInfo.environment
@@ -27,6 +42,8 @@ enum Shell {
         p.standardOutput = pipe
         p.standardError = pipe
         do { try p.run() } catch { return (-1, error.localizedDescription) }
+        // İptal, isRunning true olmadan hemen önce gelmiş olabilir.
+        if cancellable && Task.isCancelled && p.isRunning { p.terminate() }
         do {
             let data = try pipe.fileHandleForReading.readToEnd() ?? Data()
             p.waitUntilExit()

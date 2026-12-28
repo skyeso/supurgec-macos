@@ -544,7 +544,7 @@ struct SettingsView: View {
     private var aboutCard: some View {
         GlassCard(padding: 16) {
             HStack {
-                Text("Süpürgeç · Sürüm 0.6.3 Alpha")
+                Text("Süpürgeç · Sürüm 0.6.4 Alpha")
                     .font(.system(size: 13.5, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
                 Spacer()

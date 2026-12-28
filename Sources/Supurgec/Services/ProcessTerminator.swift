@@ -68,25 +68,30 @@ struct ProcessIdentity: Hashable, Sendable {
     let path: String
 
     var key: String { "pid:\(pid):\(seconds):\(microseconds)" }
-    var applicationPath: String? {
+    var applicationPath: String? { Self.applicationPath(in: path) }
+
+    static func applicationPath(in path: String) -> String? {
         guard let range = path.range(of: ".app/Contents/") else { return nil }
         return String(path[..<range.lowerBound]) + ".app"
     }
     var current: Bool { Self.capture(pid) == self }
     var baseName: String { (path as NSString).lastPathComponent }
 
-    static func capture(_ pid: pid_t) -> Self? {
+    struct Info: Equatable, Sendable {
+        let uid: uid_t
+        let parent: pid_t
+        let seconds: UInt64
+        let microseconds: UInt64
+    }
+
+    static func info(for pid: pid_t) -> Info? {
         guard pid > 0 else { return nil }
         var info = proc_bsdinfo()
         let length = Int32(MemoryLayout<proc_bsdinfo>.size)
-        let uid: uid_t
-        let seconds: UInt64
-        let microseconds: UInt64
         if proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, length) == length {
             guard info.pbi_pid == UInt32(pid), info.pbi_start_tvsec > 0 else { return nil }
-            uid = info.pbi_uid
-            seconds = info.pbi_start_tvsec
-            microseconds = info.pbi_start_tvusec
+            return Info(uid: info.pbi_uid, parent: pid_t(info.pbi_ppid),
+                        seconds: info.pbi_start_tvsec, microseconds: info.pbi_start_tvusec)
         } else {
             // Farklı UID için libproc ayrıntıları kısıtlıysa çekirdeğin BSD kaydını dene.
             var entry = kinfo_proc()
@@ -96,14 +101,21 @@ struct ProcessIdentity: Hashable, Sendable {
                   entry.kp_proc.p_pid == pid else { return nil }
             let start = entry.kp_proc.p_starttime
             guard start.tv_sec > 0, start.tv_usec >= 0 else { return nil }
-            uid = entry.kp_eproc.e_ucred.cr_uid
-            seconds = UInt64(start.tv_sec)
-            microseconds = UInt64(start.tv_usec)
+            return Info(uid: entry.kp_eproc.e_ucred.cr_uid, parent: entry.kp_eproc.e_ppid,
+                        seconds: UInt64(start.tv_sec), microseconds: UInt64(start.tv_usec))
         }
+    }
+
+    static func executablePath(for pid: pid_t) -> String? {
         var buffer = [CChar](repeating: 0, count: 4096)
         guard proc_pidpath(pid, &buffer, 4096) > 0, let path = String(validatingUTF8: buffer),
               path.hasPrefix("/") else { return nil }
-        return Self(pid: pid, uid: uid, seconds: seconds, microseconds: microseconds, path: path)
+        return path
+    }
+
+    static func capture(_ pid: pid_t) -> Self? {
+        guard let info = info(for: pid), let path = executablePath(for: pid) else { return nil }
+        return Self(pid: pid, uid: info.uid, seconds: info.seconds, microseconds: info.microseconds, path: path)
     }
 
     static func table() async -> Set<Self>? {
